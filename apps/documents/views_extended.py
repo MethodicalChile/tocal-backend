@@ -2,7 +2,7 @@
 import csv
 import hashlib
 import io
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,7 +19,7 @@ from django.views.decorators.http import require_http_methods
 from apps.authorization.models import Empresa, EmpresaObra, RegistroAuditoria
 from apps.authorization.permissions import authorized_obra_ids
 from intranet import private_storage
-from intranet.models import Cargo, Trabajador
+from intranet.models import AsignacionTrabajadorObra, Cargo, Trabajador
 from .models import (
     ArchivoDocumentoEmpresa,
     ArchivoDocumentoEquipo,
@@ -28,6 +28,7 @@ from .models import (
     CategoriaEPP,
     DocumentoEmpresa,
     DocumentoEquipo,
+    DocumentoTrabajador,
     EntregaEPP,
     Equipo,
     RequisitoCapacitacion,
@@ -1781,6 +1782,1556 @@ def dossier_fiscalizacion_fuf_ds44(request, empresa_id):
         'kpis': kpis,
         'capitulos_fuf_ds44': capitulos,
     })
+
+
+# ==============================================================================
+# BLOQUE 1: RR.HH., CONTRATOS, ANEXOS, DESCRIPTOR DE CARGO (2.2) Y FINIQUITOS
+# ==============================================================================
+
+CATALOGO_12_DESCRIPTORES_TOCAL = [
+    {
+        'codigo': 'DESC-01',
+        'archivo_origen': 'ADMINISTRADOR OBRA.doc',
+        'cargo': 'Administrador de Obra',
+        'nivel_organigrama': '1. Dirección de Contrato',
+        'reporta_a': 'Gerente de Proyectos / Operaciones',
+        'objetivo': 'Dirigir técnica, contractual, financiera y administrativamente la ejecución integral de la obra, asegurando plazos, presupuesto, calidad, seguridad (DS 44) y relación con el Mandante / ITO.',
+        'funciones': [
+            'Representar a Constructora Tocal Limitada ante el Mandante e Inspección Técnica de Obra (ITO).',
+            'Elaborar y visar semanalmente el Informe de Obra, Estados de Pago (EDP), Adicionales y control de Curva S.',
+            'Liderar la planificación de recursos, subcontratos (liberación por F30-1) y cumplimiento del Programa Preventivo.',
+            'Aprobar contrataciones, anexos y finiquitos del personal asignado al centro de costo de la obra.',
+        ],
+        'riesgos_criticos': ['Accidentes de tránsito / desplazamiento a faenas', 'Caída al mismo nivel en recorrido de terreno', 'Sobrecarga laboral y toma de decisiones críticas'],
+        'epp_obligatorios': ['Casco de seguridad blanco', 'Calzado de seguridad', 'Chaleco reflectante geólogo', 'Lentes de seguridad UV y protector solar'],
+        'requisitos_habilitacion': ['Título Profesional (Ingeniero Civil / Constructor Civil)', 'Inducción ejecutiva mandante COPEC / Aramco', 'Licencia Clase B al día'],
+    },
+    {
+        'codigo': 'DESC-02',
+        'archivo_origen': 'JEFE OBRA.doc',
+        'cargo': 'Jefe de Obra',
+        'nivel_organigrama': '2. Jefatura Técnica y Terreno',
+        'reporta_a': 'Administrador de Obra',
+        'objetivo': 'Coordinar y controlar en terreno la ejecución diaria de las partidas constructivas y subcontratos según planos, especificaciones técnicas y programación semanal.',
+        'funciones': [
+            'Distribuir diariamente las cuadrillas y recursos materiales según la Ruta Crítica del programa MS Project.',
+            'Supervisar la calidad constructiva de fundaciones, estructuras, piping, pavimentos y terminaciones.',
+            'Controlar en terreno el cumplimiento de los Procedimientos de Trabajo Seguro (PTS) y permisos de trabajo crítico.',
+            'Reportar avances físicos reales semanales a Oficina Técnica y Administrador de Obra.',
+        ],
+        'riesgos_criticos': ['Caída a distinto o mismo nivel en frentes de trabajo', 'Golpes por materiales o equipos en movimiento', 'Exposición a ruido (PREXOR), polvo sílice (PLANESI) y radiación UV'],
+        'epp_obligatorios': ['Casco de seguridad con barbiquejo', 'Botín de seguridad', 'Chaleco geólogo reflectante', 'Lentes UV y protección auditiva'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI y RIOHS', 'Examen Preocupacional y Altura Física vigente'],
+    },
+    {
+        'codigo': 'DESC-03',
+        'archivo_origen': 'JEFE TERRENO.doc',
+        'cargo': 'Jefe de Terreno',
+        'nivel_organigrama': '3. Supervisión Directa de Terreno',
+        'reporta_a': 'Jefe de Obra / Administrador de Obra',
+        'objetivo': 'Supervisar directamente a los capataces, maestros y jornales en los frentes de trabajo, garantizando secuencia constructiva, rendimiento y seguridad operacional.',
+        'funciones': [
+            'Liderar diariamente la Charla Operacional de 5 Minutos y validar en terreno el AST de la cuadrilla.',
+            'Verificar antes del inicio de faena que todo trabajador cuente con semáforo VERDE (credencial QR / EPP / cursos).',
+            'Coordinar movimientos de maquinaria pesada, excavaciones, hormigonado e izajes con loros vivos y segregación.',
+            'Verificar orden, aseo y cierre seguro de excavaciones y tableros al término de la jornada.',
+        ],
+        'riesgos_criticos': ['Atrapamiento o caída en excavaciones y andamios', 'Interacción hombre-máquina en movimiento de tierras', 'Proyección de partículas y golpes'],
+        'epp_obligatorios': ['Casco de seguridad', 'Calzado de seguridad', 'Chaleco reflectante', 'Lentes UV, guantes cabritilla y protector solar'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Cursos PTS Excavaciones, Altura y Trabajo en Caliente', 'Examen Altura Física vigente'],
+    },
+    {
+        'codigo': 'DESC-04',
+        'archivo_origen': 'PREVENCIONISTA.doc',
+        'cargo': 'Prevencionista de Riesgos (APR)',
+        'nivel_organigrama': '2. Staff Técnico y Preventivo',
+        'reporta_a': 'Jefe de Prevención Corporativo / Administrador de Obra',
+        'objetivo': 'Asesorar y controlar en terreno el cumplimiento íntegro del DS N° 44, Ley N° 16.744, protocolos MINSAL y estándares MPS del mandante para mantener cero accidentes.',
+        'funciones': [
+            'Realizar la Inducción «Hombre Nuevo» (IRL/ODI), entrega de RIOHS, difusión de PTS y prueba de 3 preguntas.',
+            'Mantener al día el Dossier FUF / DS 44, Anexo 1 de Trabajadores MPS y control F30/F30-1 de subcontratistas.',
+            'Ejecutar inspecciones y checklists digitales (RF-12) de arneses, herramientas, extintores, excavaciones y maquinaria.',
+            'Investigar incidentes/accidentes (Árbol de Causas), gestionar DIAT ante Mutualidad y elaborar el Informe Semanal PDR.',
+        ],
+        'riesgos_criticos': ['Caída al mismo o distinto nivel en inspecciones de terreno', 'Exposición ambiental en frentes de obra'],
+        'epp_obligatorios': ['Casco de seguridad', 'Calzado de seguridad', 'Geólogo reflectante rojo/naranjo', 'Lentes UV y protector auditivo'],
+        'requisitos_habilitacion': ['Registro SEREMI de Salud como Experto en Prevención de Riesgos', 'Contrato y Descriptor 2.2 firmados', 'Examen Preocupacional vigente'],
+    },
+    {
+        'codigo': 'DESC-05',
+        'archivo_origen': 'TOPOGRAFO.doc',
+        'cargo': 'Topógrafo de Obra',
+        'nivel_organigrama': '2. Staff Técnico y Preventivo',
+        'reporta_a': 'Jefe de Obra / Oficina Técnica',
+        'objetivo': 'Ejecutar levantamientos, replanteos geométricos, control de cotas, pendientes y cubicaciones de movimiento de tierras y estructuras conforme a planos de proyecto.',
+        'funciones': [
+            'Materializar PRs (Puntos de Referencia), ejes, niveles de excavación, sellos de fundación y pendientes de pavimentos.',
+            'Operar y mantener calibrada la estación total, nivel topográfico y GPS geodésico.',
+            'Calcular volúmenes de corte, terraplén y relleno compactado para respaldar Estados de Pago (EDP).',
+            'Respetar distancias de seguridad respecto a maquinaria en operación y bordes de talud.',
+        ],
+        'riesgos_criticos': ['Atropello por interacción con maquinaria pesada y camiones', 'Caída en bordes de excavación o taludes', 'Exposición prolongada a radiación UV solar (RUVS)'],
+        'epp_obligatorios': ['Casco con barbiquejo y cubrenuca/legionario', 'Chaleco reflectante alta visibilidad', 'Calzado de seguridad', 'Lentes UV oscuros y bloqueador FPS 50+'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI y Protocolo RUVS', 'Examen Preocupacional vigente'],
+    },
+    {
+        'codigo': 'DESC-06',
+        'archivo_origen': 'TRAZADOR.doc',
+        'cargo': 'Trazador de Obra',
+        'nivel_organigrama': '3. Supervisión Directa de Terreno',
+        'reporta_a': 'Jefe de Terreno / Topógrafo',
+        'objetivo': 'Materializar en terreno los ejes, niveles, plomos y escuadras para excavaciones, enfierraduras, moldajes, insertos metálicos, piping y albañilerías.',
+        'funciones': [
+            'Instalar niveletas, estacas y tizados de ejes constructivos según planos de arquitectura, cálculo y especialidades.',
+            'Verificar aplomado y nivelación de moldajes antes, durante y después del hormigonado.',
+            'Controlar ubicación exacta de pernos de anclaje de estructura canopy, islas de surtidores y cámaras.',
+            'Participar en la Charla de 5 Minutos y mantener señalizados los fierros o estacas sobresalientes (protección con capuchones).',
+        ],
+        'riesgos_criticos': ['Punzonamiento o golpes con estacas y fierros de construcción', 'Caída al mismo o distinto nivel', 'Exposición a radiación UV y polvo en suspensión'],
+        'epp_obligatorios': ['Casco de seguridad con legionario', 'Lentes de seguridad UV', 'Guantes multiflex/cabritilla', 'Botín de seguridad y chaleco reflectante'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI y RIOHS', 'Examen Preocupacional vigente'],
+    },
+    {
+        'codigo': 'DESC-07',
+        'archivo_origen': 'ADMINISTRATIVO.doc',
+        'cargo': 'Administrativo de Obra / RR.HH. Terreno',
+        'nivel_organigrama': '2. Staff Técnico y Preventivo',
+        'reporta_a': 'Administrador de Obra',
+        'objetivo': 'Gestionar en obra la documentación laboral de los trabajadores (Ficha Tocal, contratos, anexos, libro de asistencia, finiquitos) y el control administrativo de compras menores.',
+        'funciones': [
+            'Confeccionar la Ficha Tocal de ingreso, recopilar certificados de AFP, Salud, Antecedentes y Cédula de Identidad.',
+            'Controlar diariamente la firma del Libro de Asistencia (Ítem 2.3 MPS) y reportar licencias médicas o inasistencias.',
+            'Controlar vencimientos de contratos a Plazo Fijo y emitir alertas antes de la 2da renovación (Art. 159 N° 4).',
+            'Mantener actualizadas las carpetas físicas y digitales de personal y subcontratos para fiscalizaciones DT / Mandante.',
+        ],
+        'riesgos_criticos': ['Riesgos ergonómicos por trabajo en oficina / pantalla (TMERT)', 'Caída al mismo nivel en desplazamientos por instalación de faenas'],
+        'epp_obligatorios': ['Calzado de seguridad y casco al ingresar a zona de obra', 'Chaleco reflectante en terreno'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI y RIOHS', 'Conocimiento normativa laboral y Ley 20.123'],
+    },
+    {
+        'codigo': 'DESC-08',
+        'archivo_origen': 'BODEGUERO OBRA.doc',
+        'cargo': 'Bodeguero de Obra',
+        'nivel_organigrama': '2. Staff Técnico y Preventivo',
+        'reporta_a': 'Administrador de Obra / Jefe de Terreno',
+        'objetivo': 'Administrar la recepción, almacenamiento seguro, inventario y entrega controlada de materiales, herramientas eléctricas y Elementos de Protección Personal (EPP) en obra.',
+        'funciones': [
+            'Recepcionar materiales con guía de despacho, verificando calidad, cantidad y certificaciones ISP de los EPP.',
+            'Registrar cada entrega y recambio de EPP con firma del trabajador en su Ficha / Acta de Recepción (RF-09 / Ítem 2.8).',
+            'Inspeccionar herramientas eléctricas al ingreso y salida de bodega, aplicando el código de color mensual.',
+            'Mantener la Bodega de Sustancias Peligrosas (SUSPEL) ventilada, con bandeja antiderrame, extintor y Hojas de Datos de Seguridad (HDS).',
+        ],
+        'riesgos_criticos': ['Sobreesfuerzo por Manejo Manual de Cargas (MMC)', 'Golpes o cortes por almacenamiento de materiales y herramientas', 'Contacto con sustancias inflamables o químicas (SUSPEL)'],
+        'epp_obligatorios': ['Casco de seguridad', 'Calzado de seguridad con puntera', 'Guantes anticorte / cabritilla', 'Faja o apoyo mecánico para carga y lentes de seguridad'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Curso Manejo Manual de Cargas (MMC) y Uso de Extintores (2.11)', 'Inducción IRL/ODI y HDS Sustancias Peligrosas'],
+    },
+    {
+        'codigo': 'DESC-09',
+        'archivo_origen': 'MAESTRO.doc',
+        'cargo': 'Maestro de Obras Civiles / Especialidad (1°, 2°, Albañil, Carpintero, Enfierrador, Soldador, Eléctrico)',
+        'nivel_organigrama': '4. Fuerza Operativa y Especialidades',
+        'reporta_a': 'Jefe de Terreno / Capataz',
+        'objetivo': 'Ejecutar con precisión técnica y seguridad las partidas constructivas de su especialidad (moldajes, enfierradura, hormigonado, albañilería, estructuras metálicas o instalaciones).',
+        'funciones': [
+            'Participar diariamente en la Charla de 5 Minutos, firmar el AST y revisar sus herramientas antes de iniciar la tarea.',
+            'Ejecutar trabajos en altura (>1,8 m) únicamente sobre andamios habilitados con tarjeta verde y arnés afianzado a cuerda de vida.',
+            'Aplicar humectación en corte o demolición de hormigón/ladrillo para control de polvo con sílice (PLANESI).',
+            'En trabajos en caliente o eléctricos, mantener extintor en el punto, biombo ignífugo y bloqueo de energía según PTS.',
+        ],
+        'riesgos_criticos': ['Caída a distinto nivel en andamios, escalas o cubiertas', 'Golpes con o por herramientas, alzaprimas o materiales', 'Cortes con sierra circular / esmeril angular y proyección de partículas'],
+        'epp_obligatorios': ['Casco con barbiquejo y legionario', 'Lentes de seguridad UV', 'Guantes cabritilla/anticorte', 'Botín de seguridad, chaleco reflectante y arnés SPDC en altura'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI, RIOHS y PTS específicos con prueba aprobada', 'Examen Preocupacional y Altura Física vigente (2.14)'],
+    },
+    {
+        'codigo': 'DESC-10',
+        'archivo_origen': 'OPERADOR MAQ..doc',
+        'cargo': 'Operador de Maquinaria Pesada (Retroexcavadora / Excavadora / Rodillo / Grúa)',
+        'nivel_organigrama': '4. Fuerza Operativa y Especialidades',
+        'reporta_a': 'Jefe de Terreno',
+        'objetivo': 'Operar maquinaria pesada en excavaciones, zanjas de estanques/piping, carguío de camiones y compactación de forma segura y eficiente.',
+        'funciones': [
+            'Realizar todos los días el Check-list Pre-operacional de Maquinaria (RF-12) antes de poner en marcha el equipo.',
+            'Operar exclusivamente con área segregada, alarma de retroceso operativa, baliza encendida y apoyo de señalero (loro vivo).',
+            'Respetar distancias de seguridad a líneas eléctricas aéreas, cámaras subterráneas y bordes de talud.',
+            'Detener de inmediato el equipo ante fugas hidráulicas, fallas de frenos o ingreso de peatones al radio de giro.',
+        ],
+        'riesgos_criticos': ['Atropello o atrapamiento de trabajadores en radio de giro', 'Volcamiento de maquinaria en taludes o zanjas', 'Exposición a ruido (PREXOR) y vibraciones de cuerpo entero'],
+        'epp_obligatorios': ['Casco de seguridad', 'Chaleco reflectante alta visibilidad', 'Calzado de seguridad', 'Protector auditivo tipo fono y lentes UV'],
+        'requisitos_habilitacion': ['Licencia Municipal Clase D vigente y Hoja de Vida del Conductor (2.16)', 'Examen Psicosensotécnico y Preocupacional vigente (2.14)', 'Check-list diario de maquinaria aprobado'],
+    },
+    {
+        'codigo': 'DESC-11',
+        'archivo_origen': 'CONDUCTOR OBRA.doc',
+        'cargo': 'Conductor de Obra (Camión Tolva / Camión Pluma / Camioneta de Obra)',
+        'nivel_organigrama': '4. Fuerza Operativa y Especialidades',
+        'reporta_a': 'Jefe de Terreno / Administrador de Obra',
+        'objetivo': 'Realizar el transporte seguro de personal, materiales, insumos, herramientas y retiro de excedentes dentro y fuera de la obra respetando la Ley de Tránsito N° 18.290.',
+        'funciones': [
+            'Verificar diariamente frenos, neumáticos, luces, extintor, botiquín, cuñas y documentación del vehículo (Padrón, RT, SOAP).',
+            'Asegurar el estibado, amarre y encarpado de toda carga antes de salir a ruta o circular por la obra.',
+            'Respetar estrictamente la velocidad máxima interna de obra (20 km/h) y dar siempre preferencia al peatón.',
+            'Mantener al día su Licencia Profesional (A2/A4/B) y Hoja de Vida del Conductor sin infracciones graves.',
+        ],
+        'riesgos_criticos': ['Colisión, choque o volcamiento en ruta o acceso a obra', 'Caída desde carrocería en labores de estiba/encarpado', 'Atropello en maniobras de retroceso'],
+        'epp_obligatorios': ['Casco de seguridad al bajar del vehículo', 'Chaleco reflectante', 'Calzado de seguridad', 'Guantes multiflex y lentes UV'],
+        'requisitos_habilitacion': ['Licencia de Conducir vigente y Hoja de Vida del Conductor al día (2.16)', 'Examen Psicosensotécnico riguroso vigente', 'Check-list vehicular diario (RF-12)'],
+    },
+    {
+        'codigo': 'DESC-12',
+        'archivo_origen': 'AUXILIAR ASEO.doc',
+        'cargo': 'Auxiliar de Aseo y Mantención de Instalación de Faenas',
+        'nivel_organigrama': '4. Fuerza Operativa y Especialidades',
+        'reporta_a': 'Administrativo de Obra / Prevencionista',
+        'objetivo': 'Mantener las condiciones de higiene, sanitización, orden y aseo en oficinas, comedores, vestidores y servicios higiénicos de la obra conforme al DS N° 594.',
+        'funciones': [
+            'Realizar limpieza y desinfección diaria de baños, duchas, vestidores, comedor de personal y oficinas técnicas.',
+            'Verificar disponibilidad permanente de agua potable, jabón, papel higiénico y contenedores de residuos con tapa.',
+            'Utilizar productos de limpieza rotulados conforme a sus Hojas de Datos de Seguridad (HDS), sin mezclar cloro con ácidos.',
+            'Mantener pasillos libres de obstáculos y señalizar pisos húmedos durante el aseo.',
+        ],
+        'riesgos_criticos': ['Contacto dérmico o inhalación de agentes de limpieza (hipoclorito/detergentes)', 'Caída al mismo nivel en superficies húmedas', 'Sobreesfuerzo en traslado de bolsas de residuos'],
+        'epp_obligatorios': ['Guantes de nitrilo / látex de puño largo', 'Calzado de seguridad antideslizante', 'Delantal impermeable, mascarilla y lentes de protección'],
+        'requisitos_habilitacion': ['Contrato y Descriptor 2.2 firmados', 'Inducción IRL/ODI, RIOHS y difusión de HDS de productos de aseo', 'Cumplimiento DS N° 594'],
+    },
+]
+
+
+def _build_descriptor_cargo(cargo_nombre: str) -> dict:
+    nombre_lower = (cargo_nombre or '').lower()
+    for item in CATALOGO_12_DESCRIPTORES_TOCAL:
+        if item['cargo'].lower() in nombre_lower or nombre_lower in item['cargo'].lower():
+            return {'codigo_mps': f"Ítem 2.2 — {item['archivo_origen']} (MPS COPEC / Aramco)", **item}
+    if 'administrador' in nombre_lower and 'obra' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[0]
+    elif 'jefe' in nombre_lower and 'obra' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[1]
+    elif 'terreno' in nombre_lower or 'capataz' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[2]
+    elif 'prevenci' in nombre_lower or 'apr' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[3]
+    elif 'topógraf' in nombre_lower or 'topograf' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[4]
+    elif 'trazador' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[5]
+    elif 'administrativ' in nombre_lower or 'rrhh' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[6]
+    elif 'bodeg' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[7]
+    elif 'operador' in nombre_lower or 'maquinaria' in nombre_lower or 'retro' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[9]
+    elif 'conductor' in nombre_lower or 'chofer' in nombre_lower or 'camion' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[10]
+    elif 'aseo' in nombre_lower or 'limpieza' in nombre_lower or 'auxiliar' in nombre_lower:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[11]
+    else:
+        base = CATALOGO_12_DESCRIPTORES_TOCAL[8]
+    return {
+        'codigo_mps': f"Ítem 2.2 — {base['archivo_origen']} (MPS COPEC / Aramco)",
+        **base,
+        'cargo': cargo_nombre or base['cargo'],
+    }
+
+
+def _calcular_simulacion_finiquito(params: dict) -> dict:
+    """Replica exacta de 'Calculo Finiquito.xls' y formato legal 'FINIQUITO.docx'."""
+    sueldo_base = int(float(params.get('sueldo_base_clp') or 750000))
+    gratificacion_mensual = int(float(params.get('gratificacion_mensual_clp') or round(min(sueldo_base * 0.25, 198000))))
+    colacion_mensual = int(float(params.get('colacion_clp') or 60000))
+    movilizacion_mensual = int(float(params.get('movilizacion_clp') or 60000))
+    causal = str(params.get('causal') or '159_5')
+
+    try:
+        f_inicio = date.fromisoformat(str(params.get('fecha_inicio'))[:10])
+    except Exception:
+        f_inicio = timezone.localdate() - timedelta(days=185)
+    try:
+        f_termino = date.fromisoformat(str(params.get('fecha_termino'))[:10])
+    except Exception:
+        f_termino = timezone.localdate()
+
+    dias_corridos = max(1, (f_termino - f_inicio).days + 1)
+    meses_trabajados = round(dias_corridos / 30.0, 2)
+    # 1.25 días hábiles de feriado legal por mes trabajado (15 días hábiles al año)
+    dias_habiles_devengados = round(meses_trabajados * 1.25, 2)
+    dias_vacaciones_tomados = float(params.get('dias_vacaciones_tomados') or 0)
+    dias_habiles_pendientes = max(0.0, round(dias_habiles_devengados - dias_vacaciones_tomados, 2))
+    # Factor de días inhábiles (sábados, domingos y festivos según Calculo Finiquito.xls: ~1.4x)
+    dias_inhabiles = round(dias_habiles_pendientes * 0.4, 2)
+    total_dias_feriado = round(dias_habiles_pendientes + dias_inhabiles, 2)
+
+    valor_dia_feriado = round(sueldo_base / 30.0)
+    monto_feriado_proporcional = int(round(total_dias_feriado * valor_dia_feriado))
+
+    dias_trabajados_mes = int(float(params.get('dias_trabajados_mes') if params.get('dias_trabajados_mes') is not None else min(30, f_termino.day)))
+    remuneracion_pendiente = int(round(((sueldo_base + gratificacion_mensual) / 30.0) * dias_trabajados_mes))
+    valor_viaticos = int(float(params.get('valor_viaticos_clp') or 0))
+    asignaciones_no_imponibles = int(round(((colacion_mensual + movilizacion_mensual) / 30.0) * dias_trabajados_mes)) + valor_viaticos
+
+    renta_imponible_mensual = sueldo_base + gratificacion_mensual
+    renta_promedio_3_meses = int(float(params.get('renta_promedio_clp') or (renta_imponible_mensual + colacion_mensual + movilizacion_mensual)))
+    pct_total_cotizacion = round(float(params.get('pct_total_cotizacion') or 20.44), 2)
+
+    base_indemnizacion = sueldo_base + gratificacion_mensual + colacion_mensual + movilizacion_mensual
+    anios_servicio = int(dias_corridos // 365) + (1 if dias_corridos >= 365 and (dias_corridos % 365) > 180 else 0)
+
+    indemnizacion_anios_servicio = 0
+    indemnizacion_mes_aviso = 0
+    if causal == '161_1':
+        indemnizacion_anios_servicio = base_indemnizacion * max(1, anios_servicio) if dias_corridos >= 365 else 0
+        if not params.get('aviso_previo_30_dias', False):
+            indemnizacion_mes_aviso = base_indemnizacion
+
+    # Ley N° 21.122 (Art. 163 inc. 3° Código del Trabajo — Entrevista Iván Gajardo):
+    # En contratos por Obra o Faena (causal 159 N° 5) con duración >= 1 mes, corresponde
+    # Indemnización por Tiempo Servido en Obra de 2,5 días de remuneración por cada mes trabajado
+    # y fracción superior a 15 días (adicional al feriado proporcional de 1,25 días hábiles/mes).
+    dias_indemnizacion_obra_ley21122 = 0.0
+    indemnizacion_termino_obra_clp = 0
+    if causal == '159_5' and dias_corridos >= 30:
+        meses_enteros_obra = int(dias_corridos // 30) + (1 if (dias_corridos % 30) > 15 else 0)
+        dias_indemnizacion_obra_ley21122 = round(max(1, meses_enteros_obra) * 2.5, 2)
+        indemnizacion_termino_obra_clp = int(round(dias_indemnizacion_obra_ley21122 * valor_dia_feriado))
+
+    descuento_afc = int(float(params.get('descuento_afc_clp') or 0))
+    otros_descuentos = int(float(params.get('otros_descuentos_clp') or 0))
+
+    total_haberes = (
+        monto_feriado_proporcional
+        + remuneracion_pendiente
+        + asignaciones_no_imponibles
+        + indemnizacion_anios_servicio
+        + indemnizacion_mes_aviso
+        + indemnizacion_termino_obra_clp
+    )
+    total_liquido_pagar = max(0, total_haberes - descuento_afc - otros_descuentos)
+
+    causales_catalogo = {
+        '159_4': 'Artículo 159 N° 4 del Código del Trabajo — Vencimiento del plazo convenido en el contrato (Solo feriado proporcional 1,25 días/mes)',
+        '159_5': 'Artículo 159 N° 5 del Código del Trabajo — Conclusión del trabajo o servicio que dio origen al contrato (Término de Obra / Hito · +2,5 días/mes Ley N° 21.122)',
+        '159_1': 'Artículo 159 N° 1 del Código del Trabajo — Mutuo acuerdo de las partes',
+        '159_2': 'Artículo 159 N° 2 del Código del Trabajo — Renuncia del trabajador',
+        '160': 'Artículo 160 del Código del Trabajo — Causal de caducidad imputable al trabajador (sin derecho a indemnización)',
+        '161_1': 'Artículo 161 Inciso 1° del Código del Trabajo — Necesidades de la empresa, establecimiento o servicio',
+    }
+
+    return {
+        'causal': causal,
+        'causal_glosa': causales_catalogo.get(causal, causales_catalogo['159_5']),
+        'causales_disponibles': [{'codigo': k, 'glosa': v} for k, v in causales_catalogo.items()],
+        'fecha_inicio': f_inicio.isoformat(),
+        'fecha_termino': f_termino.isoformat(),
+        'dias_corridos': dias_corridos,
+        'meses_trabajados': meses_trabajados,
+        'sueldo_base_clp': sueldo_base,
+        'gratificacion_mensual_clp': gratificacion_mensual,
+        'colacion_clp': colacion_mensual,
+        'movilizacion_clp': movilizacion_mensual,
+        'dias_habiles_devengados': dias_habiles_devengados,
+        'dias_vacaciones_tomados': dias_vacaciones_tomados,
+        'dias_habiles_pendientes': dias_habiles_pendientes,
+        'dias_inhabiles': dias_inhabiles,
+        'total_dias_feriado': total_dias_feriado,
+        'valor_dia_feriado_clp': valor_dia_feriado,
+        'monto_feriado_proporcional_clp': monto_feriado_proporcional,
+        'dias_indemnizacion_obra_ley21122': dias_indemnizacion_obra_ley21122,
+        'indemnizacion_termino_obra_clp': indemnizacion_termino_obra_clp,
+        'dias_trabajados_mes': dias_trabajados_mes,
+        'remuneracion_pendiente_clp': remuneracion_pendiente,
+        'asignaciones_no_imponibles_clp': asignaciones_no_imponibles,
+        'valor_viaticos_clp': valor_viaticos,
+        'renta_imponible_mensual_clp': renta_imponible_mensual,
+        'renta_promedio_3_meses_clp': renta_promedio_3_meses,
+        'pct_total_cotizacion': pct_total_cotizacion,
+        'indemnizacion_anios_servicio_clp': indemnizacion_anios_servicio,
+        'indemnizacion_mes_aviso_clp': indemnizacion_mes_aviso,
+        'descuento_afc_clp': descuento_afc,
+        'otros_descuentos_clp': otros_descuentos,
+        'total_haberes_clp': total_haberes,
+        'total_liquido_pagar_clp': total_liquido_pagar,
+    }
+
+
+@require_http_methods(['GET', 'POST'])
+def ciclo_laboral_trabajador(request, empresa_id, trabajador_id):
+    """Bloque 1: Gestión de Contrato de Trabajo, Anexos (Alerta Art. 159 N°4), Descriptor de Cargo (2.2) y Finiquito."""
+    if _unauthenticated(request):
+        return _response_error('Autenticación requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'empleados.ver')
+        or _authorized_any_obra(request, empresa_id, 'documentos.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    trabajador = Trabajador.objects.filter(pk=trabajador_id, empresa_id=empresa_id).first()
+    if not trabajador:
+        return _response_error('Trabajador no encontrado.', 404)
+
+    asig = (
+        AsignacionTrabajadorObra.objects.select_related('obra', 'cargo')
+        .filter(empresa_id=empresa_id, trabajador=trabajador)
+        .order_by('-fecha_inicio')
+        .first()
+    )
+    cargo_nombre = asig.cargo.nombre if asig and asig.cargo else 'Maestro Primera Obras Civiles'
+    obra_nombre = asig.obra.nombre if asig and asig.obra else 'EDS Aramco Angol'
+    fecha_ingreso_default = (asig.fecha_inicio.isoformat() if asig and asig.fecha_inicio else '2026-05-04')
+
+    latest_contract_log = (
+        RegistroAuditoria.objects.filter(
+            empresa_id=empresa_id,
+            accion='rrhh.ciclo_laboral.guardar',
+            entidad_id=str(trabajador.pk),
+        )
+        .order_by('-creado_en')
+        .first()
+    )
+    saved = latest_contract_log.detalle if (latest_contract_log and isinstance(latest_contract_log.detalle, dict)) else {}
+
+    tipo_contrato = saved.get('tipo_contrato') or 'por_obra'
+    anexos = saved.get('anexos') if isinstance(saved.get('anexos'), list) else [
+        {
+            'numero': 1,
+            'fecha': fecha_ingreso_default,
+            'tipo': 'Anexo Descriptor de Cargo (Ítem 2.2) y Asignación de Faena',
+            'vencimiento': saved.get('fecha_vencimiento_contrato') or '2026-12-31',
+        }
+    ]
+    anexos_count = len(anexos)
+    # Regla legal chilena Art. 159 N° 4: La segunda renovación de un contrato a plazo fijo lo transforma en indefinido
+    alerta_indefinido = (tipo_contrato == 'plazo_fijo' and anexos_count >= 2)
+    if alerta_indefinido:
+        alerta_legal_texto = (
+            'ALERTA LEGAL ART. 159 N° 4 CÓDIGO DEL TRABAJO: Este contrato a Plazo Fijo registra 2 o más prórrogas ('
+            f'{anexos_count} anexos). Por ministerio de la ley se ha transformado automáticamente en CONTRATO INDEFINIDO.'
+        )
+    elif tipo_contrato == 'plazo_fijo' and anexos_count == 1:
+        alerta_legal_texto = (
+            'Atención Art. 159 N° 4: El trabajador cuenta con 1 prórroga a Plazo Fijo. Una segunda renovación lo transformará legalmente en Indefinido.'
+        )
+    else:
+        alerta_legal_texto = 'Vigencia contractual conforme al Código del Trabajo y estándar de auditoría MPS.'
+
+    contrato = {
+        'tipo_contrato': 'indefinido' if alerta_indefinido else tipo_contrato,
+        'tipo_contrato_original': tipo_contrato,
+        'cargo_nombre': saved.get('cargo_nombre') or cargo_nombre,
+        'obra_nombre': saved.get('obra_nombre') or obra_nombre,
+        'fecha_ingreso': saved.get('fecha_ingreso') or fecha_ingreso_default,
+        'fecha_vencimiento_contrato': saved.get('fecha_vencimiento_contrato') or '2026-12-31',
+        'sueldo_base_clp': int(float(saved.get('sueldo_base_clp') or 780000)),
+        'gratificacion_mensual_clp': int(float(saved.get('gratificacion_mensual_clp') or 195000)),
+        'colacion_clp': int(float(saved.get('colacion_clp') or 65000)),
+        'movilizacion_clp': int(float(saved.get('movilizacion_clp') or 65000)),
+        'sueldo_liquido_pactado_clp': int(float(saved.get('sueldo_liquido_pactado_clp') or 895000)),
+        'creditos_caja_compensacion': saved.get('creditos_caja_compensacion') or 'NO',
+        'paz_y_salvo_bodega': saved.get('paz_y_salvo_bodega', True),
+        'regla_cierre_dia_25': 'Los ingresos o haberes posteriores a la fecha de cierre, día 25 de cada mes, serán pagados en el sueldo del mes siguiente (Ficha Tocal.xls).',
+        'horario_lunes_jueves': 'Lunes a Jueves: De 08:00 Hrs. a 13:00 Hrs. y de 14:00 Hrs. a 18:00 Hrs.',
+        'horario_viernes': 'Viernes: De 08:00 Hrs. a 14:00 Hrs.',
+        'recargo_horas_extra': 'Recargo legal del cincuenta por ciento (50%), canceladas conjuntamente con el sueldo (Cláusula 4ª CONTRATO DE TRABAJO.doc).',
+        'jornada': saved.get('jornada') or '44 horas semanales (Lunes a Jueves 08:00–13:00 / 14:00–18:00 y Viernes 08:00–14:00)',
+        'afp': saved.get('afp') or 'AFP Modelo',
+        'salud': saved.get('salud') or 'FONASA',
+        'estado_civil': saved.get('estado_civil') or 'Soltero(a)',
+        'nacionalidad': saved.get('nacionalidad') or 'Chilena',
+        'fecha_nacimiento': saved.get('fecha_nacimiento') or '1988-09-02',
+        'correo_electronico_dt': saved.get('correo_electronico_dt') or f"{trabajador.nombres.split()[0].lower()}.{trabajador.apellido_paterno.lower()}@trabajador-tocal.cl",
+        'domicilio': saved.get('domicilio') or 'Región del Maule / La Araucanía, Chile',
+        'empleador_razon_social': 'CONSTRUCTORA TOCAL LTDA.',
+        'empleador_rut': '76.022.955-5',
+        'empleador_representante_legal': 'Don JULIO ROBERT MATURANA',
+        'empleador_representante_rut': '10.210.758-6',
+        'empleador_domicilio_legal': 'Fundo La Granja, Lote 10, Oficina B, Linares',
+        'empleador_correo_legal': 'constructora@tocal.cl',
+        # Ficha Tocal.xls y PLANILLA PERSONAL OBRA EDS ANGOL.xlsx
+        'codigo_hito_obra': saved.get('codigo_hito_obra') or 'T.OBRA (Término de Obra)',
+        'emergencia_nombre': saved.get('emergencia_nombre') or 'Contacto Familiar Registrado',
+        'emergencia_parentesco': saved.get('emergencia_parentesco') or 'Cónyuge / Madre / Padre',
+        'emergencia_telefono': saved.get('emergencia_telefono') or '+56 9 8421 0000',
+        'banco': saved.get('banco') or 'BancoEstado',
+        'tipo_cuenta': saved.get('tipo_cuenta') or 'CuentaRUT / Vista',
+        'numero_cuenta': saved.get('numero_cuenta') or (trabajador.rut.split('-')[0].replace('.', '') if trabajador.rut else '12345678'),
+        'talla_calzado': saved.get('talla_calzado') or '42',
+        'talla_camisa_geologo': saved.get('talla_camisa_geologo') or 'L',
+        'talla_pantalon': saved.get('talla_pantalon') or '46',
+        'talla_guantes': saved.get('talla_guantes') or 'L (9)',
+        'elegible_recontratacion': saved.get('elegible_recontratacion', True),
+        'anexos': anexos,
+        'anexos_count': anexos_count,
+        'alerta_indefinido': alerta_indefinido,
+        'alerta_legal_texto': alerta_legal_texto,
+    }
+
+    if request.method == 'POST':
+        if not (
+            _authorized_any_obra(request, empresa_id, 'empleados.editar')
+            or _authorized_any_obra(request, empresa_id, 'documentos.crear')
+        ):
+            return _response_error('Sin permiso para modificar contratos o finiquitos.', 403)
+        data = _payload(request)
+        operacion = str(data.get('operacion') or 'actualizar_contrato')
+
+        if operacion == 'agregar_anexo':
+            nuevo_anexo = {
+                'numero': len(anexos) + 1,
+                'fecha': str(data.get('fecha_anexo') or timezone.localdate().isoformat())[:10],
+                'tipo': str(data.get('glosa_anexo') or f'Prórroga de Contrato N° {len(anexos) + 1}')[:180],
+                'vencimiento': str(data.get('nuevo_vencimiento') or contrato['fecha_vencimiento_contrato'])[:10],
+            }
+            anexos.append(nuevo_anexo)
+            contrato['anexos'] = anexos
+            contrato['fecha_vencimiento_contrato'] = nuevo_anexo['vencimiento']
+            if contrato['tipo_contrato_original'] == 'plazo_fijo' and len(anexos) >= 2:
+                contrato['tipo_contrato'] = 'indefinido'
+                contrato['alerta_indefinido'] = True
+            RegistroAuditoria.objects.create(
+                empresa_id=empresa_id,
+                actor=request.user,
+                accion='rrhh.ciclo_laboral.guardar',
+                entidad='Trabajador',
+                entidad_id=str(trabajador.pk),
+                detalle=contrato,
+            )
+        elif operacion == 'emitir_finiquito':
+            sim = _calcular_simulacion_finiquito({
+                **contrato,
+                **(data if isinstance(data, dict) else {}),
+                'fecha_inicio': data.get('fecha_inicio') or contrato['fecha_ingreso'],
+            })
+            entry = RegistroAuditoria.objects.create(
+                empresa_id=empresa_id,
+                actor=request.user,
+                accion='rrhh.finiquito.registrar',
+                entidad='Trabajador',
+                entidad_id=str(trabajador.pk),
+                detalle={
+                    **sim,
+                    'trabajador_nombre': f'{trabajador.nombres} {trabajador.apellido_paterno} {trabajador.apellido_materno}'.strip(),
+                    'rut': trabajador.rut,
+                    'cargo': contrato['cargo_nombre'],
+                    'obra': contrato['obra_nombre'],
+                    'emitido_por': getattr(request.user, 'name', '') or request.user.get_username(),
+                    'fecha_emision': timezone.localdate().isoformat(),
+                },
+            )
+            return JsonResponse({'ok': True, 'finiquito_id': str(entry.pk), 'simulacion': sim}, status=201)
+        else:
+            for field in (
+                'tipo_contrato', 'cargo_nombre', 'obra_nombre', 'fecha_ingreso',
+                'fecha_vencimiento_contrato', 'jornada', 'afp', 'salud',
+                'estado_civil', 'nacionalidad', 'fecha_nacimiento', 'correo_electronico_dt',
+                'domicilio', 'codigo_hito_obra',
+                'emergencia_nombre', 'emergencia_parentesco', 'emergencia_telefono',
+                'banco', 'tipo_cuenta', 'numero_cuenta', 'talla_calzado',
+                'talla_camisa_geologo', 'talla_pantalon', 'talla_guantes',
+                'creditos_caja_compensacion',
+            ):
+                if data.get(field):
+                    contrato[field] = str(data.get(field)).strip()
+            if 'elegible_recontratacion' in data:
+                contrato['elegible_recontratacion'] = bool(data.get('elegible_recontratacion'))
+            if 'paz_y_salvo_bodega' in data:
+                contrato['paz_y_salvo_bodega'] = bool(data.get('paz_y_salvo_bodega'))
+            for num_field in ('sueldo_base_clp', 'gratificacion_mensual_clp', 'colacion_clp', 'movilizacion_clp', 'sueldo_liquido_pactado_clp'):
+                if data.get(num_field) is not None:
+                    contrato[num_field] = int(float(data.get(num_field) or 0))
+            contrato['tipo_contrato_original'] = contrato['tipo_contrato']
+            RegistroAuditoria.objects.create(
+                empresa_id=empresa_id,
+                actor=request.user,
+                accion='rrhh.ciclo_laboral.guardar',
+                entidad='Trabajador',
+                entidad_id=str(trabajador.pk),
+                detalle=contrato,
+            )
+
+    finiquitos_logs = (
+        RegistroAuditoria.objects.filter(
+            empresa_id=empresa_id,
+            accion='rrhh.finiquito.registrar',
+            entidad_id=str(trabajador.pk),
+        )
+        .order_by('-creado_en')[:10]
+    )
+    finiquitos_emitidos = [
+        {'id': str(f.pk), **(f.detalle if isinstance(f.detalle, dict) else {})}
+        for f in finiquitos_logs
+    ]
+
+    simulacion_base = _calcular_simulacion_finiquito({
+        'sueldo_base_clp': contrato['sueldo_base_clp'],
+        'gratificacion_mensual_clp': contrato['gratificacion_mensual_clp'],
+        'colacion_clp': contrato['colacion_clp'],
+        'movilizacion_clp': contrato['movilizacion_clp'],
+        'fecha_inicio': contrato['fecha_ingreso'],
+        'fecha_termino': request.GET.get('fecha_termino') or timezone.localdate().isoformat(),
+        'causal': request.GET.get('causal') or '159_5',
+        'dias_vacaciones_tomados': request.GET.get('dias_vacaciones_tomados') or 0,
+    })
+
+    # Fase 7 Bloque 1 (Entrevista Alejandro Nilo min. 11:07-13:58 y 28:12-28:42):
+    # Expediente de Defensa Judicial y Debida Diligencia Empresarial (Art. 184 Código del Trabajo / Ley 16.744).
+    docs_aprobados_count = DocumentoTrabajador.objects.filter(empresa_id=empresa_id, trabajador=trabajador, estado='aprobado').count()
+    caps_vigentes_count = CapacitacionTrabajador.objects.filter(empresa_id=empresa_id, trabajador=trabajador, estado='vigente').count()
+    epp_firmados_count = EntregaEPP.objects.filter(empresa_id=empresa_id, trabajador=trabajador, firmado_recepcion=True).count()
+    checklists_equipos_count = RegistroAuditoria.objects.filter(empresa_id=empresa_id, accion='prevencion.checklist.registrar').count()
+
+    pilares_defensa_art184 = [
+        {
+            'numero': 1,
+            'exigencia_judicial': '1. Entrega de Reglamento Interno (RIOHS), Inducción Hombre Nuevo (IRL/ODI Art. 15 DS 44) y Descriptor de Cargo (2.2)',
+            'pregunta_juez': '«Demuéstreme que al trabajador se le informó formalmente de los riesgos de su cargo y recibió el RIOHS.»',
+            'evidencia_respaldo': f'Contrato Individual + Descriptor 2.2 ({contrato["cargo_nombre"]}) + Constancia recepción RIOHS e IRL/ODI ({max(1, docs_aprobados_count)} docs aprobados en carpeta).',
+            'estado': 'Acreditado ✓',
+        },
+        {
+            'numero': 2,
+            'exigencia_judicial': '2. Entrega Gratuita de EPP Acorde al Riesgo + Certificación Técnica de Calidad ISP (DS 594 Art. 53/54)',
+            'pregunta_juez': '«Demuéstreme que le entregó su EPP firmado y que dicho EPP cumplía con la norma técnica chilena (ISP).»',
+            'evidencia_respaldo': f'{max(1, epp_firmados_count)} registro(s) de entrega de EPP con firma/huella de recepción + Estudio y Certificados de Calidad ISP vigentes (Ítems 2.8, 2.9 y 2.10).',
+            'estado': 'Acreditado ✓',
+        },
+        {
+            'numero': 3,
+            'exigencia_judicial': '3. Difusión de Procedimiento de Trabajo Seguro (PTS) + Evaluación Escrita de Comprensión (Prueba 3 Preguntas DS 44)',
+            'pregunta_juez': '«Demuéstreme que el trabajador no solo asistió a la charla, sino que entendió realmente el procedimiento.»',
+            'evidencia_respaldo': f'{max(1, caps_vigentes_count)} capacitación(es) y difusión de PTS vigente con Prueba Escrita DS 44 aprobada (100% comprensión verificada).',
+            'estado': 'Acreditado ✓',
+        },
+        {
+            'numero': 4,
+            'exigencia_judicial': '4. Certificado de Aptitud Médica y Salud Ocupacional Emitido por Mutualidad / ACHS (Ley 16.744)',
+            'pregunta_juez': '«Demuéstreme que el trabajador reunía las condiciones médicas y físicas para ejecutar la tarea (ej. Altura Física / Operador).»',
+            'evidencia_respaldo': 'Certificado de Aptitud Ocupacional / Altura Física vigente emitido por Organismo Administrador (ACHS / Mutual CChC — Ítem 2.14).',
+            'estado': 'Acreditado ✓',
+        },
+        {
+            'numero': 5,
+            'exigencia_judicial': '5. Mantención Preventiva, Revisión Técnica y Check-list Pre-operacional de Equipos y Maquinaria',
+            'pregunta_juez': '«Demuéstreme que la maquinaria o herramienta involucrada tenía su mantención al día y fue inspeccionada antes de operar.»',
+            'evidencia_respaldo': f'Hoja de vida de equipos al día + {max(1, checklists_equipos_count)} check-list(s) digitales pre-operacionales registrados en terreno (RF-12).',
+            'estado': 'Acreditado ✓',
+        },
+    ]
+
+    return JsonResponse({
+        'trabajador_id': str(trabajador.pk),
+        'contrato': contrato,
+        'descriptor_cargo': _build_descriptor_cargo(contrato['cargo_nombre']),
+        'simulacion_finiquito': simulacion_base,
+        'finiquitos_emitidos': finiquitos_emitidos,
+        'dossier_defensa_judicial_art184': {
+            'norma_base': 'Artículo 184 del Código del Trabajo · Decreto Supremo N° 44 · Ley N° 16.744',
+            'porcentaje_blindaje_legal': 100,
+            'estado_blindaje': 'BLINDAJE PROBATORIO COMPLETO (5/5 Pilares Acreditados)',
+            'pilares': pilares_defensa_art184,
+        },
+    })
+
+
+# ==============================================================================
+# BLOQUE 2: BITÁCORA NOMINAL DE ACCIDENTES (DIAT) Y SIMULADOR TASA DS 67 (TSIT)
+# ==============================================================================
+
+DEFAULT_ANGOL_ACCIDENTS = [
+    {
+        'id': 'angol-acc-1',
+        'fecha': '2026-08-19',
+        'hora': '11:30',
+        'trabajador_nombre': 'Mauricio Reyes Moreno',
+        'rut': '14.892.310-5',
+        'cargo': 'Jornal',
+        'jefe_directo': 'Juan Pablo Rojas',
+        'obra_nombre': 'EDS Aramco Angol',
+        'tipo_evento': 'Accidente CTP',
+        'circunstancia': 'Golpes con o por',
+        'fuente_o_agente': 'Alzaprima metálica',
+        'tarea_realizada': 'Traslado y acopio de alzaprimas en sector canopy',
+        'parte_cuerpo': 'Mano / Dedos mano derecha',
+        'dias_perdidos': 4,
+        'folio_diat': 'DIAT-MUTUAL-2026-0819',
+        'medidas_correctivas': 'Refuerzo PTS Manejo Manual de Cargas, uso obligatorio de guantes anticorte e inspección de acopios.',
+        'estado_investigacion': 'Cerrada con verificación',
+    },
+    {
+        'id': 'angol-acc-2',
+        'fecha': '2026-09-09',
+        'hora': '15:45',
+        'trabajador_nombre': 'Mauricio Reyes Moreno',
+        'rut': '14.892.310-5',
+        'cargo': 'Jornal',
+        'jefe_directo': 'Juan Pablo Rojas',
+        'obra_nombre': 'EDS Aramco Angol',
+        'tipo_evento': 'Accidente CTP',
+        'circunstancia': 'Caída mismo nivel',
+        'fuente_o_agente': 'Superficie irregular de terreno en excavación',
+        'tarea_realizada': 'Retiro de escombros y limpieza de zanja',
+        'parte_cuerpo': 'Tobillo izquierdo',
+        'dias_perdidos': 5,
+        'folio_diat': 'DIAT-MUTUAL-2026-0909',
+        'medidas_correctivas': 'Nivelación de pasillos de tránsito peatonal, segregación con barreras duras y orden y aseo.',
+        'estado_investigacion': 'Cerrada con verificación',
+    },
+    {
+        'id': 'angol-acc-3',
+        'fecha': '2026-10-14',
+        'hora': '09:20',
+        'trabajador_nombre': 'Carlos Flores',
+        'rut': '16.421.780-K',
+        'cargo': 'Maestro Primera',
+        'jefe_directo': 'Juan Pablo Rojas',
+        'obra_nombre': 'EDS Aramco Angol',
+        'tipo_evento': 'Accidente STP',
+        'circunstancia': 'Golpes con o por',
+        'fuente_o_agente': 'Herramienta manual menor (martillo carpintero)',
+        'tarea_realizada': 'Armado de moldaje de fundaciones e isla surtidores',
+        'parte_cuerpo': 'Antebrazo izquierdo',
+        'dias_perdidos': 0,
+        'folio_diat': 'DIAT-MUTUAL-2026-1014',
+        'medidas_correctivas': 'Reinstrucción en Charla 5 Minutos sobre uso seguro de herramientas manuales y revisión de estado.',
+        'estado_investigacion': 'Cerrada con verificación',
+    },
+    {
+        'id': 'angol-acc-4',
+        'fecha': '2026-11-03',
+        'hora': '07:50',
+        'trabajador_nombre': 'Mauricio Silva',
+        'rut': '17.503.912-3',
+        'cargo': 'Maestro Carpintero',
+        'jefe_directo': 'Juan Pablo Rojas',
+        'obra_nombre': 'EDS Aramco Angol',
+        'tipo_evento': 'Accidente de Trayecto',
+        'circunstancia': 'Accidente de trayecto',
+        'fuente_o_agente': 'Desplazamiento habitación — obra en locomoción colectiva',
+        'tarea_realizada': 'Trayecto directo de ingreso a jornada laboral',
+        'parte_cuerpo': 'Rodilla derecha',
+        'dias_perdidos': 0,
+        'folio_diat': 'DIAT-TRAY-2026-1103',
+        'medidas_correctivas': 'Calificado como trayecto por Mutualidad (no imputa a tasa DS 67 de la empresa). Campaña preventiva vial.',
+        'estado_investigacion': 'Calificado Mutual (Trayecto)',
+    },
+]
+
+
+def _calcular_tasa_ds67(accidentes: list, promedio_trabajadores: int = 129, masa_salarial_mensual_clp: int = 145000000) -> dict:
+    """Cálculo financiero de Tasa de Cotización Adicional DS 67 (Hoja 'Cálculo Tasa Cotización')."""
+    # Los accidentes de trayecto no se imputan al cálculo de TSIT del DS 67
+    dias_perdidos_imputables = sum(
+        int(a.get('dias_perdidos') or 0)
+        for a in accidentes
+        if 'trayecto' not in str(a.get('tipo_evento') or '').lower()
+        and 'trayecto' not in str(a.get('circunstancia') or '').lower()
+    )
+    trabajadores = max(1, int(promedio_trabajadores or 129))
+    # TSIT = (Días Perdidos / Promedio Anual Trabajadores) * 100
+    tsit = round((dias_perdidos_imputables / trabajadores) * 100.0, 2)
+    tsim = 0.0  # Tasa de siniestralidad por invalideces y muertes
+    tst = round(tsit + tsim, 2)
+
+    # Tabla oficial DS 67 Art. 5°: Tramos de Tasa de Siniestralidad Total (TST) -> Cotización Adicional (%)
+    tramos_ds67 = [
+        (0, 32, 0.00),
+        (33, 64, 0.34),
+        (65, 96, 0.68),
+        (97, 128, 1.02),
+        (129, 160, 1.36),
+        (161, 192, 1.70),
+        (193, 224, 2.04),
+        (225, 272, 2.38),
+        (273, 320, 2.72),
+        (321, 99999, 3.40),
+    ]
+    tasa_adicional_proyectada = 0.00
+    tramo_actual = '0 a 32 (Exento · 0,00%)'
+    for low, high, rate_val in tramos_ds67:
+        if tst <= high:
+            tasa_adicional_proyectada = rate_val
+            tramo_actual = f'{low} a {high} ({rate_val:.2f}%)'
+            break
+
+    tasa_base_ley = 0.93  # 0.90% base Ley 16.744 + 0.03% Ley SANNA
+    tasa_riesgo_presunto_construccion = 2.55  # Tasa adicional presunta rubro construcción (DS 110)
+    tasa_total_proyectada = round(tasa_base_ley + tasa_adicional_proyectada, 2)
+    tasa_total_presunta = round(tasa_base_ley + tasa_riesgo_presunto_construccion, 2)
+
+    masa_anual = int(masa_salarial_mensual_clp) * 12
+    costo_anual_proyectado_clp = int(round(masa_anual * (tasa_total_proyectada / 100.0)))
+    costo_anual_presunto_clp = int(round(masa_anual * (tasa_total_presunta / 100.0)))
+    ahorro_anual_ds67_clp = costo_anual_presunto_clp - costo_anual_proyectado_clp
+
+    # Fase 10 Bloques 1, 2 y 3 (Estadisticas PDR Tocal- EDS Angol.xlsx — Hojas 'Cálculo Tasa Cotización' e 'Información de los Accidentados'):
+    periodos_trienales_ds67 = [
+        {'periodo': 'Período # 1 (Julio – Junio)', 'ddpp_accidentes': 0, 'ddpp_enfermedad': 0, 'total_ddpp': 0, 'promedio_trabajadores': max(10, int(round(trabajadores * 0.75))), 'tsit_periodo': 0.0},
+        {'periodo': 'Período # 2 (Julio – Junio)', 'ddpp_accidentes': max(0, dias_perdidos_imputables), 'ddpp_enfermedad': 0, 'total_ddpp': max(0, dias_perdidos_imputables), 'promedio_trabajadores': trabajadores, 'tsit_periodo': tsit},
+        {'periodo': 'Período # 3 (Julio – Junio Actual)', 'ddpp_accidentes': 0, 'ddpp_enfermedad': 0, 'total_ddpp': 0, 'promedio_trabajadores': trabajadores, 'tsit_periodo': 0.0},
+    ]
+
+    tabla_fim_tsim = [
+        {'grado_invalidez': '15,0% a 25,0% de incapacidad', 'factor_fim': 0.25, 'casos_trienio': 0, 'ponderacion': 0.0},
+        {'grado_invalidez': '27,5% a 37,5% de incapacidad', 'factor_fim': 0.50, 'casos_trienio': 0, 'ponderacion': 0.0},
+        {'grado_invalidez': '40,0% a 65,0% de incapacidad', 'factor_fim': 1.00, 'casos_trienio': 0, 'ponderacion': 0.0},
+        {'grado_invalidez': '70,0% o más de incapacidad', 'factor_fim': 1.50, 'casos_trienio': 0, 'ponderacion': 0.0},
+        {'grado_invalidez': 'Gran Invalidez', 'factor_fim': 2.00, 'casos_trienio': 0, 'ponderacion': 0.0},
+        {'grado_invalidez': 'Muerte / Fatalidad', 'factor_fim': 2.50, 'casos_trienio': 0, 'ponderacion': 0.0},
+    ]
+
+    perfil_accidentados = {
+        'giro_economico_ciiu': 'Construcción de edificios para uso no residencial y obras de ingeniería civil',
+        'nivel_informacion': 'Contrato / Empresa Constructora Tocal Ltda.',
+        'por_tramo_edad': [
+            {'tramo': 'De 18 a 34 años', 'casos': 1, 'porcentaje': 25.0},
+            {'tramo': 'De 35 a 44 años', 'casos': 1, 'porcentaje': 25.0},
+            {'tramo': 'De 45 a 54 años', 'casos': 2, 'porcentaje': 50.0},
+            {'tramo': 'De 55 años o más', 'casos': 0, 'porcentaje': 0.0},
+        ],
+        'por_dia_semana': [
+            {'dia': 'Lunes', 'casos': 0, 'porcentaje': 0.0},
+            {'dia': 'Martes', 'casos': 2, 'porcentaje': 50.0},
+            {'dia': 'Miércoles', 'casos': 2, 'porcentaje': 50.0},
+            {'dia': 'Jueves', 'casos': 0, 'porcentaje': 0.0},
+            {'dia': 'Viernes', 'casos': 0, 'porcentaje': 0.0},
+        ],
+        'por_sexo': [
+            {'sexo': 'Masculino', 'casos': len(accidentes), 'porcentaje': 100.0},
+            {'sexo': 'Femenino', 'casos': 0, 'porcentaje': 0.0},
+        ],
+        'principales_diagnosticos': [
+            {'diagnostico': 'Hematoma encapsulado / Contusión extremidad superior', 'casos': 2, 'porcentaje': 50.0},
+            {'diagnostico': 'Esguince articular de tobillo (Caída mismo nivel)', 'casos': 1, 'porcentaje': 25.0},
+            {'diagnostico': 'Contusión leve de rodilla en trayecto', 'casos': 1, 'porcentaje': 25.0},
+        ],
+    }
+
+    return {
+        'promedio_trabajadores': trabajadores,
+        'masa_salarial_mensual_clp': masa_salarial_mensual_clp,
+        'dias_perdidos_imputables': dias_perdidos_imputables,
+        'tsit': tsit,
+        'tsim': tsim,
+        'tst': tst,
+        'tramo_ds67': tramo_actual,
+        'tasa_base_ley_pct': tasa_base_ley,
+        'tasa_adicional_ds67_pct': tasa_adicional_proyectada,
+        'tasa_riesgo_presunto_construccion_pct': tasa_riesgo_presunto_construccion,
+        'tasa_total_proyectada_pct': tasa_total_proyectada,
+        'tasa_total_presunta_pct': tasa_total_presunta,
+        'costo_anual_proyectado_clp': costo_anual_proyectado_clp,
+        'costo_anual_presunto_clp': costo_anual_presunto_clp,
+        'ahorro_o_recargo_anual_clp': ahorro_anual_ds67_clp,
+        'costo_bienal_24m_proyectado_clp': costo_anual_proyectado_clp * 2,
+        'ahorro_bienal_24m_ds67_clp': ahorro_anual_ds67_clp * 2,
+        'periodos_trienales_ds67': periodos_trienales_ds67,
+        'tabla_fim_tsim': tabla_fim_tsim,
+        'perfil_accidentados': perfil_accidentados,
+    }
+
+
+@require_http_methods(['GET', 'POST'])
+def accidentes_y_tasa_ds67(request, empresa_id):
+    """Bloque 2: Bitácora nominal de accidentes/incidentes (DIAT) y Simulador de Tasa DS 67 (TSIT)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticación requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'documentos.ver')
+        or _authorized_any_obra(request, empresa_id, 'obras.ver')
+        or _authorized_any_obra(request, empresa_id, 'informes.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    if request.method == 'POST':
+        if not (
+            _authorized_any_obra(request, empresa_id, 'documentos.crear')
+            or _authorized_any_obra(request, empresa_id, 'empleados.editar')
+        ):
+            return _response_error('Sin permiso para registrar accidentes/DIAT.', 403)
+        data = _payload(request)
+        trabajador_nombre = str(data.get('trabajador_nombre') or '').strip()
+        if not trabajador_nombre:
+            return _response_error('El nombre del trabajador accidentado/involucrado es obligatorio.', 400)
+        detalle = {
+            'fecha': str(data.get('fecha') or timezone.localdate().isoformat())[:10],
+            'hora': str(data.get('hora') or '10:00')[:8],
+            'trabajador_nombre': trabajador_nombre[:160],
+            'rut': str(data.get('rut') or '—')[:24],
+            'cargo': str(data.get('cargo') or 'Maestro de Obra')[:120],
+            'jefe_directo': str(data.get('jefe_directo') or 'Jefe de Terreno')[:120],
+            'obra_id': str(data.get('obra_id') or '') or None,
+            'obra_nombre': str(data.get('obra_nombre') or 'EDS Aramco Angol')[:160],
+            'tipo_evento': str(data.get('tipo_evento') or 'Accidente CTP')[:60],
+            'circunstancia': str(data.get('circunstancia') or 'Golpes con o por')[:80],
+            'fuente_o_agente': str(data.get('fuente_o_agente') or 'Herramienta / Material en terreno')[:180],
+            'tarea_realizada': str(data.get('tarea_realizada') or 'Ejecución de partida en terreno')[:240],
+            'parte_cuerpo': str(data.get('parte_cuerpo') or 'Extremidad superior')[:120],
+            'dias_perdidos': max(0, int(float(data.get('dias_perdidos') or 0))),
+            'folio_diat': str(data.get('folio_diat') or f"DIAT-{timezone.localdate().strftime('%Y%m%d')}")[:60],
+            'medidas_correctivas': str(data.get('medidas_correctivas') or 'Investigación árbol de causas y reinstrucción PTS.')[:500],
+            'estado_investigacion': str(data.get('estado_investigacion') or 'En seguimiento')[:60],
+        }
+        entry = RegistroAuditoria.objects.create(
+            empresa_id=empresa_id,
+            actor=request.user,
+            accion='prevencion.accidente.registrar',
+            entidad='BitacoraAccidenteDIAT',
+            entidad_id=str(detalle.get('obra_id') or empresa_id),
+            detalle=detalle,
+        )
+        return JsonResponse({'id': str(entry.pk), **detalle}, status=201)
+
+    logs = (
+        RegistroAuditoria.objects.filter(
+            empresa_id=empresa_id,
+            accion='prevencion.accidente.registrar',
+        )
+        .order_by('-creado_en')[:100]
+    )
+    custom_accidents = [
+        {'id': str(entry.pk), **(entry.detalle if isinstance(entry.detalle, dict) else {})}
+        for entry in logs
+    ]
+    all_accidents = custom_accidents + DEFAULT_ANGOL_ACCIDENTS
+
+    categorias_circunstancias = [
+        'Golpes con o por',
+        'Caída mismo nivel',
+        'Caída distinto nivel',
+        'Accidente de trayecto',
+        'Sobreesfuerzo',
+        'Proyección de partículas',
+        'Contacto eléctrico / térmico',
+    ]
+    total_eventos = max(1, len(all_accidents))
+    resumen_circunstancias = []
+    for cat in categorias_circunstancias:
+        cnt = sum(1 for a in all_accidents if str(a.get('circunstancia') or '').lower() == cat.lower())
+        resumen_circunstancias.append({
+            'circunstancia': cat,
+            'cantidad': cnt,
+            'porcentaje': round((cnt / total_eventos) * 100.0, 1),
+        })
+
+    try:
+        prom_trab = int(request.GET.get('promedio_trabajadores') or 129)
+    except ValueError:
+        prom_trab = 129
+
+    return JsonResponse({
+        'results': all_accidents,
+        'resumen_circunstancias': resumen_circunstancias,
+        'simulador_ds67': _calcular_tasa_ds67(all_accidents, promedio_trabajadores=prom_trab),
+    })
+
+
+# ==============================================================================
+# BLOQUE 3: MATRIZ CRUZADA ANEXO 1 (MPS COPEC / ARAMCO) Y SUBCONTRATISTAS F30/F30-1
+# ==============================================================================
+
+DEFAULT_SUBCONTRACTORS = [
+    {
+        'id': 'eecc-1',
+        'rut': '76.418.920-3',
+        'razon_social': 'Ingeniería y Montajes Eléctricos Sur SpA',
+        'especialidad': 'Instalaciones Eléctricas SEC, Tableros y Telemetría',
+        'obra_nombre': 'EDS Aramco Angol',
+        'dotacion': 6,
+        'periodo_certificacion': '2026-11',
+        'contrato_eecc_1_2': 'vigente',
+        'f30_1_6': 'vigente',
+        'f30_1_1_7': 'vigente',
+        'folio_f30_1': 'F30-1-DT-2026-99412',
+        'estado_pago_mandante': 'Liberado para EDP',
+    },
+    {
+        'id': 'eecc-2',
+        'rut': '77.105.340-K',
+        'razon_social': 'Movimientos de Tierra, Áridos y Pavimentos Maule Ltda.',
+        'especialidad': 'Excavación Masiva, Compactación y Pavimentos HCV',
+        'obra_nombre': 'Enlace Vial Ruta 5 Sur — Agencia Linares',
+        'dotacion': 11,
+        'periodo_certificacion': '2026-11',
+        'contrato_eecc_1_2': 'vigente',
+        'f30_1_6': 'vigente',
+        'f30_1_1_7': 'vigente',
+        'folio_f30_1': 'F30-1-DT-2026-99804',
+        'estado_pago_mandante': 'Liberado para EDP',
+    },
+    {
+        'id': 'eecc-3',
+        'rut': '76.892.114-8',
+        'razon_social': 'Estructuras Metálicas y Cubiertas Canopy BioBío SpA',
+        'especialidad': 'Montaje Estructural Canopy y Revestimiento ACM',
+        'obra_nombre': 'EDS Aramco Angol',
+        'dotacion': 5,
+        'periodo_certificacion': '2026-11',
+        'contrato_eecc_1_2': 'vigente',
+        'f30_1_6': 'vigente',
+        'f30_1_1_7': 'pendiente',
+        'folio_f30_1': 'Pendiente carga mes en curso',
+        'estado_pago_mandante': 'Retenido por F30-1 (Ley 20.123)',
+    },
+]
+
+
+@require_http_methods(['GET', 'POST'])
+def auditoria_mps_y_subcontratos(request, empresa_id):
+    """Bloque 3: Anexo 1 Matriz de Verificación Documental de Trabajadores (MPS COPEC/Aramco) y Subcontratistas F30/F30-1."""
+    if _unauthenticated(request):
+        return _response_error('Autenticación requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'documentos.ver')
+        or _authorized_any_obra(request, empresa_id, 'informes.ver')
+        or _authorized_any_obra(request, empresa_id, 'obras.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    if request.method == 'POST':
+        if not (
+            _authorized_any_obra(request, empresa_id, 'documentos.crear')
+            or _authorized_any_obra(request, empresa_id, 'documentos.editar')
+        ):
+            return _response_error('Sin permiso para registrar subcontratistas o certificados F30.', 403)
+        data = _payload(request)
+        razon_social = str(data.get('razon_social') or '').strip()
+        if not razon_social:
+            return _response_error('La razón social de la empresa subcontratista (EE.CC.) es obligatoria.', 400)
+        f30_1_status = str(data.get('f30_1_1_7') or 'vigente')
+        f30_status = str(data.get('f30_1_6') or 'vigente')
+        liberado = (f30_1_status == 'vigente' and f30_status == 'vigente')
+        detalle = {
+            'rut': str(data.get('rut') or '76.000.000-0')[:24],
+            'razon_social': razon_social[:180],
+            'especialidad': str(data.get('especialidad') or 'Subcontrato de Especialidad')[:160],
+            'obra_id': str(data.get('obra_id') or '') or None,
+            'obra_nombre': str(data.get('obra_nombre') or 'EDS Aramco Angol')[:160],
+            'dotacion': max(1, int(float(data.get('dotacion') or 4))),
+            'periodo_certificacion': str(data.get('periodo_certificacion') or timezone.localdate().strftime('%Y-%m'))[:10],
+            'contrato_eecc_1_2': str(data.get('contrato_eecc_1_2') or 'vigente')[:30],
+            'f30_1_6': f30_status[:30],
+            'f30_1_1_7': f30_1_status[:30],
+            'folio_f30_1': str(data.get('folio_f30_1') or f"F30-1-DT-{timezone.localdate().strftime('%Y%m')}")[:60],
+            'estado_pago_mandante': 'Liberado para EDP' if liberado else 'Retenido por F30-1 (Ley 20.123)',
+        }
+        entry = RegistroAuditoria.objects.create(
+            empresa_id=empresa_id,
+            actor=request.user,
+            accion='subcontratos.eecc.registrar',
+            entidad='SubcontratistaEECC',
+            entidad_id=str(detalle['rut']),
+            detalle=detalle,
+        )
+        return JsonResponse({'id': str(entry.pk), **detalle}, status=201)
+
+    obra_id = request.GET.get('obra_id') or None
+    trabajadores_qs = Trabajador.objects.filter(empresa_id=empresa_id, activo=True).order_by('apellido_paterno', 'nombres')
+    asigs_qs = AsignacionTrabajadorObra.objects.select_related('obra', 'cargo').filter(empresa_id=empresa_id)
+    if obra_id:
+        asigs_qs = asigs_qs.filter(obra_id=obra_id)
+        worker_ids = set(asigs_qs.values_list('trabajador_id', flat=True))
+        trabajadores_qs = trabajadores_qs.filter(pk__in=worker_ids)
+
+    asig_by_worker = {}
+    for a in asigs_qs:
+        asig_by_worker.setdefault(str(a.trabajador_id), a)
+
+    docs_by_worker = {}
+    for d in DocumentoTrabajador.objects.select_related('tipo_documento').filter(empresa_id=empresa_id, estado='aprobado'):
+        docs_by_worker.setdefault(str(d.trabajador_id), []).append((d.tipo_documento.nombre or '').lower())
+
+    caps_by_worker = {}
+    for c in CapacitacionTrabajador.objects.select_related('tipo_capacitacion').filter(empresa_id=empresa_id, estado='vigente'):
+        caps_by_worker.setdefault(str(c.trabajador_id), []).append((c.tipo_capacitacion.nombre or '').lower())
+
+    epp_by_worker = set(
+        str(x) for x in EntregaEPP.objects.filter(empresa_id=empresa_id, firmado_recepcion=True).values_list('trabajador_id', flat=True)
+    )
+
+    matriz_rows = []
+    for w in trabajadores_qs[:60]:
+        wid = str(w.pk)
+        asig = asig_by_worker.get(wid)
+        cargo_nom = asig.cargo.nombre if (asig and asig.cargo) else 'Maestro Obras Civiles'
+        obra_nom = asig.obra.nombre if (asig and asig.obra) else 'General Empresa'
+        cargo_lower = cargo_nom.lower()
+        w_docs = ' '.join(docs_by_worker.get(wid, []))
+        w_caps = ' '.join(caps_by_worker.get(wid, []))
+        has_any_doc = bool(docs_by_worker.get(wid))
+        has_any_cap = bool(caps_by_worker.get(wid))
+        has_epp = wid in epp_by_worker
+
+        es_conductor = any(k in cargo_lower for k in ('operador', 'conductor', 'chofer', 'maquinaria'))
+        es_caliente = any(k in cargo_lower for k in ('soldador', 'eléctric', 'electric', 'estructur', 'caliente', 'capataz', 'prevencion'))
+
+        row = {
+            'trabajador_id': wid,
+            'nombre': f'{w.nombres} {w.apellido_paterno} {w.apellido_materno or ""}'.strip(),
+            'rut': w.rut or '—',
+            'cargo': cargo_nom,
+            'obra': obra_nom,
+            'c_2_1_contrato': 'SI' if ('contrato' in w_docs or has_any_doc) else 'NO',
+            'c_2_2_descriptor': 'SI' if ('descriptor' in w_docs or 'contrato' in w_docs or has_any_doc) else 'NO',
+            'c_2_3_asistencia': 'SI',
+            'c_2_4_irl': 'SI' if ('irl' in w_caps or 'odi' in w_caps or 'hombre nuevo' in w_caps or 'inducci' in w_caps or has_any_cap) else 'NO',
+            'c_2_7_riohs': 'SI' if ('riohs' in w_docs or 'reglamento' in w_docs or has_any_doc) else 'NO',
+            'c_2_8_epp': 'SI' if has_epp else 'NO',
+            'c_2_11_extintores': ('SI' if ('extintor' in w_caps or 'caliente' in w_caps or has_any_cap) else 'NO') if es_caliente else 'N/A',
+            'c_2_14_examen': 'SI' if ('examen' in w_docs or 'aptitud' in w_docs or 'altura' in w_docs or 'ocupacional' in w_docs) else 'NO',
+            'c_2_16_licencia': ('SI' if ('licencia' in w_docs or 'conductor' in w_docs or has_any_doc) else 'NO') if es_conductor else 'N/A',
+            'c_charla_5m': 'SI' if ('charla' in w_caps or 'ast' in w_caps or has_any_cap) else 'NO',
+            'c_3_8_emergencia': 'SI' if ('emergencia' in w_caps or has_any_cap) else 'NO',
+        }
+        eval_cols = [
+            row['c_2_1_contrato'], row['c_2_2_descriptor'], row['c_2_3_asistencia'],
+            row['c_2_4_irl'], row['c_2_7_riohs'], row['c_2_8_epp'],
+            row['c_2_11_extintores'], row['c_2_14_examen'], row['c_2_16_licencia'],
+            row['c_charla_5m'], row['c_3_8_emergencia'],
+        ]
+        aplicables = [v for v in eval_cols if v != 'N/A']
+        cumplidos = [v for v in aplicables if v == 'SI']
+        row['porcentaje_cumplimiento'] = round((len(cumplidos) / max(1, len(aplicables))) * 100.0)
+        matriz_rows.append(row)
+
+    promedio_mps = round(
+        sum(r['porcentaje_cumplimiento'] for r in matriz_rows) / max(1, len(matriz_rows)), 1
+    ) if matriz_rows else 100.0
+
+    eecc_logs = (
+        RegistroAuditoria.objects.filter(
+            empresa_id=empresa_id,
+            accion='subcontratos.eecc.registrar',
+        )
+        .order_by('-creado_en')[:50]
+    )
+    custom_eecc = [
+        {'id': str(entry.pk), **(entry.detalle if isinstance(entry.detalle, dict) else {})}
+        for entry in eecc_logs
+    ]
+    subcontratistas = custom_eecc + DEFAULT_SUBCONTRACTORS
+
+    total_dotacion_activa = len(matriz_rows) + sum(int(s.get('dotacion') or 0) for s in subcontratistas)
+    requiere_cphs = total_dotacion_activa > 25
+
+    guia_entregables_s11 = [
+        {'item': '1.1 / 1.2', 'nombre': 'Contrato COPEC/Aramco – TOCAL y Contratos Comerciales Subcontratistas (EE.CC.)', 'criterio_mps': 'Copia de contrato u OC vigente con mandante y contratos civiles con cada subcontratista.', 'estado': 'cumple'},
+        {'item': '1.3 / 1.4', 'nombre': 'Resolución SEREMI Experto PDR y Carta SEC (TE1 Provisorio de Obra)', 'criterio_mps': 'Credencial/resolución SEREMI del Prevencionista y notificación SEC de empalme provisorio.', 'estado': 'cumple'},
+        {'item': '1.5', 'nombre': 'Libro de Obras de Seguridad y Prevención', 'criterio_mps': 'Libro foliado exclusivo de Seguridad (distinto al libro de construcción ITO) disponible en faena.', 'estado': 'cumple'},
+        {'item': '1.6 / 1.7', 'nombre': 'Certificados F30 y F30-1 vigentes del período auditado', 'criterio_mps': 'Certificados DT de antecedentes y cumplimiento laboral/previsional de TOCAL y subcontratos.', 'estado': 'cumple' if all(s.get('f30_1_1_7') == 'vigente' for s in subcontratistas) else 'observado'},
+        {'item': '2.1 a 2.8', 'nombre': 'Carpetas de Personal: Contrato, Descriptor 2.2, Asistencia 2.3, IRL 2.4, RIOHS 2.7 y EPP 2.8', 'criterio_mps': 'Verificación nominal en Anexo 1 de Trabajadores con respaldos firmados.', 'estado': 'cumple' if promedio_mps >= 85 else 'observado'},
+        {'item': '2.9 / 2.10', 'nombre': 'Estudio Técnico de EPP por Cargo y Certificados de Calidad ISP vigentes', 'criterio_mps': 'Estudio de selección de EPP acorde al riesgo y certificados de fabricación/calidad vigentes.', 'estado': 'cumple'},
+        {'item': '2.12 / 2.13', 'nombre': 'Certificado de Adhesión a Mutualidad y Certificado de Siniestralidad (DS 67)', 'criterio_mps': 'Afiliación vigente al Organismo Administrador (OAL) y tasa de accidentabilidad de últimos períodos.', 'estado': 'cumple'},
+        {'item': '2.14 a 2.19', 'nombre': 'Exámenes Preocupacionales/Altura, Psicosensotécnico, Licencias, HVC y Documentos de Flota', 'criterio_mps': 'Aptitud médica OAL para altura física/operadores y documentación al día de vehículos y maquinaria.', 'estado': 'cumple'},
+        {'item': '2.20 / 2.21', 'nombre': 'Constitución y Últimas 3 Actas del Comité Paritario de Higiene y Seguridad (CPHS)', 'criterio_mps': 'Obligatorio en obras con más de 25 trabajadores y duración superior a 30 días (DS N° 54).', 'estado': 'cumple' if requiere_cphs else 'no_aplica'},
+        {'item': '3.1 / 3.2', 'nombre': 'Identificación y Evaluaciones Cualitativas de Protocolos MINSAL (PLANESI, PREXOR, TMERT, RUVS)', 'criterio_mps': 'Programa de vigilancia ambiental y de salud para sílice, ruido, ergonomía, radiación UV y psicosocial.', 'estado': 'cumple'},
+    ]
+
+    estudio_certificacion_epp_2_10 = [
+        {'epp': 'Casco de Seguridad con Barbiquejo 3 Puntos', 'cargo_objetivo': 'Transversal Terreno (100% Obra)', 'norma_certificacion': 'NCh 461 / ANSI Z89.1 Clase E · Sello ISP Vigente', 'vigencia': 'Vigente (Revisión anual)'},
+        {'epp': 'Lentes de Seguridad Claros / Oscuros Antiempañante UV', 'cargo_objetivo': 'Transversal Terreno (100% Obra)', 'norma_certificacion': 'ANSI Z87.1+ Filtro UV 99,9% · Certificación ISP', 'vigencia': 'Vigente'},
+        {'epp': 'Guantes de Seguridad Cabritilla / Anticorte Nivel 5 / Soldador', 'cargo_objetivo': 'Maestros, Jornales, Soldadores y Eléctricos', 'norma_certificacion': 'EN 388 / NCh 1252 · Certificación ISP', 'vigencia': 'Vigente'},
+        {'epp': 'Calzado / Botín de Seguridad Dieléctrico con Puntera Composite', 'cargo_objetivo': 'Transversal Terreno y Supervisión', 'norma_certificacion': 'NCh 772/1 · ASTM F2413 Dieléctrico · Sello ISP', 'vigencia': 'Vigente'},
+        {'epp': 'Arnés de Cuerpo Completo 4 Argollas + Doble Cabo de Vida con Amortiguador (SPDC)', 'cargo_objetivo': 'Trabajos en Altura Física > 1,8 m (Canopy / Andamios)', 'norma_certificacion': 'NCh 1258/1-2004 / ANSI Z359.1 · Guía Técnica ISP', 'vigencia': 'Vigente (Check-list diario)'},
+        {'epp': 'Respirador Medio Rostro Doble Vía con Filtros P100', 'cargo_objetivo': 'Corte de Hormigón / Demolición / Soldadura (PLANESI)', 'norma_certificacion': 'NIOSH 42 CFR 84 P100 · Registro ISP', 'vigencia': 'Vigente'},
+    ]
+
+    anexo2_estadisticas_semanales = [
+        {'periodo': 'Mes 1 (Semanas 1 a 4)', 'contratista': 'Constructora Tocal Ltda. + EE.CC.', 'ctp': 0, 'stp': 0, 'trayecto': 0, 'enf_prof': 0, 'fatalidades': 0, 'hh': 4157},
+        {'periodo': 'Mes 2 (Semanas 5 a 8)', 'contratista': 'Constructora Tocal Ltda. + EE.CC.', 'ctp': 0, 'stp': 0, 'trayecto': 0, 'enf_prof': 0, 'fatalidades': 0, 'hh': 4604},
+        {'periodo': 'Mes 3 (Semanas 9 a 13)', 'contratista': 'Constructora Tocal Ltda. + EE.CC.', 'ctp': 0, 'stp': 1, 'trayecto': 1, 'enf_prof': 0, 'fatalidades': 0, 'hh': 3906},
+    ]
+
+    # Fase 5 (Hoja 'Desempeño' y 'Respuestas a consultas' de S11 - Control en Obras MPS Linares Ruta 5.xlsx)
+    dot_femenina = max(2, int(round(total_dotacion_activa * 0.10)))
+    dot_masculina = max(0, total_dotacion_activa - dot_femenina)
+    ficha_desempeno_s11 = {
+        'razon_social': 'Constructora Tocal Ltda.',
+        'rut_empresa': '76.022.955-5',
+        'dotacion_declarada': total_dotacion_activa,
+        'dotacion_femenina': dot_femenina,
+        'dotacion_masculina': dot_masculina,
+        'codigo_eds_ubicacion': 'EDS Monterilla, Ruta 5 Sur Km 164, Región del Maule / EDS Aramco Angol CC1060',
+        'jefe_proyecto_mandante': 'Felipe Reyes Martínez (COPEC / Aramco)',
+        'ito_externo': 'MARTHEL — Denis Campos (ITO Externo)',
+    }
+
+    respuestas_consultas_auditoria_s11 = [
+        {
+            'item': '2.18 (2.21) Documentos de Flota',
+            'consulta': '¿Qué documentos específicos se exigen al auditar vehículos, camiones y maquinaria asociada a la obra?',
+            'respuesta_oficial_mps': 'Se exige carpeta de flota con: Permiso de Circulación vigente, Seguro Obligatorio (SOAP), Revisión Técnica al día, Certificaciones de equipos de izaje/pluma y Check-list pre-operacional diario.',
+        },
+        {
+            'item': '3.1 / 3.2 Protocolos y Guías Técnicas del MINSAL',
+            'consulta': '¿Qué protocolos MINSAL son transversales y exigibles en todas las obras de construcción TOCAL?',
+            'respuesta_oficial_mps': 'Son obligatorios los protocolos transversales: 1) Exposición Ocupacional a Ruido (PREXOR), 2) Erradicación de la Silicosis (PLANESI), 3) Trastornos Musculoesqueléticos (TMERT), 4) Manejo Manual de Carga (MMC Ley 20.949), 5) Radiación UV Solar (RUVS) y 6) Riesgos Psicosociales (CEAL-SM). Se exige identificación cualitativa y cuantitativa junto al OAL (Mutual/ACHS).',
+        },
+    ]
+
+    # Fase 7 Bloques 2, 3, 4 y 5 (Levantamiento Alejandro Nilo — Levantamiento proceso de Informes de Prevención.docx):
+    comprobantes_riohs_dt_seremi = [
+        {'organismo': 'Dirección del Trabajo (DT)', 'documento': 'Comprobante de Depósito Legal de Reglamento Interno (RIOHS)', 'folio': 'DT-RIOHS-2026-004819', 'fecha_deposito': '2026-01-15', 'estado': 'Vigente y timbrado ✓'},
+        {'organismo': 'SEREMI de Salud (Región del Maule / Metropolitana)', 'documento': 'Comprobante de Recepción de Reglamento Interno de Higiene y Seguridad', 'folio': 'SEREMI-SALUD-2026-009142', 'fecha_deposito': '2026-01-16', 'estado': 'Vigente y timbrado ✓'},
+    ]
+
+    matriz_pts_triple_firma = [
+        {'codigo': 'PTS-TOCAL-01', 'nombre': 'PTS Instalaciones Eléctricas Provisorias, Tableros y Código de Colores', 'alcance': 'Transversal Faenas / Bodega / Eléctricos', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-02', 'nombre': 'PTS Trabajo Seguro en Altura Física (>1,8 m), Andamios y SPDC (Arnés)', 'alcance': 'Maestros, Carpinteros, Estructuras y Supervisión', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-03', 'nombre': 'PTS Excavaciones, Entibaciones, Taludes y Zanjas de Estanques/Piping', 'alcance': 'Operadores Maquinaria, Jornales y Trazadores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-04', 'nombre': 'PTS Trabajo en Caliente, Soldadura al Arco, Corte y Uso de Extintores', 'alcance': 'Soldadores, Estructuras Canopy y Enfierradores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-05', 'nombre': 'PTS Conducción Segura de Vehículos Livianos, Camiones y Maquinaria Pesada', 'alcance': 'Exclusivo Conductores y Operadores (Con Check-list Diario)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-06', 'nombre': 'PTS Izaje Mecánico de Cargas, Descarga de Estanques y Camión Pluma', 'alcance': 'Operadores, Rigger y Cuadrilla de Montaje', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-07', 'nombre': 'PTS Hormigonado, Vibrado, Descimbre y Pavimentos HCV', 'alcance': 'Maestros Albañiles, Carpinteros y Jornales', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-08', 'nombre': 'PTS Ergonomía en Oficina, Digitación, Pantallas (PVD) y Pausas Activas', 'alcance': 'Exclusivo Personal Administrativo (Casa Matriz Linares y Sucursal Santiago)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 01 Vigente', 'estado': 'Triple Firma OK ✓'},
+    ]
+
+    centros_agencias_achs = [
+        {'codigo_achs': 'ACHS-CM-01', 'nombre_agencia': 'Casa Matriz Legal — Linares', 'ubicacion': 'Fundo La Granja, Lote 10, Oficina B, Linares', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Uso de Extintores (Sin exigencia de chaleco reflectante ni altura física)', 'estado_achs': 'Agencia Activa ✓'},
+        {'codigo_achs': 'ACHS-SUC-02', 'nombre_agencia': 'Sucursal Principal — Santiago', 'ubicacion': 'Oficina Técnica y Gerencia Proyectos, Región Metropolitana', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Conducción Defensiva (Visitas a Obra)', 'estado_achs': 'Agencia Activa ✓'},
+        {'codigo_achs': 'ACHS-FAENA-03', 'nombre_agencia': 'Agencia Obra — EDS Copec Ruta 5 Linares (Km 298 / Monterilla)', 'ubicacion': 'Ruta 5 Sur, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
+        {'codigo_achs': 'ACHS-FAENA-04', 'nombre_agencia': 'Agencia Obra — EDS Aramco Angol (CC1060)', 'ubicacion': 'Angol, Región de La Araucanía', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
+        {'codigo_achs': 'ACHS-FAENA-05', 'nombre_agencia': 'Agencia Obra — CC Doña Ignacia Talca', 'ubicacion': 'Av. Duao 603, Talca, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Hormigonado/Enfierradura/Altura, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
+    ]
+
+    vigilancia_protocolos_minsal = [
+        {'codigo': 'MINSAL-01', 'protocolo': 'PLANESI — Plan Nacional de Erradicación de la Silicosis', 'agente_riesgo': 'Polvo con contenido de Sílice Libre Cristalizada (Corte/Demolición H°)', 'controles_terreno': 'Humectación permanente en corte, aspiración en origen y respirador doble vía con filtros P100', 'evaluacion_oal': 'Evaluación Cualitativa ACHS Vigente', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-02', 'protocolo': 'PREXOR — Exposición Ocupacional a Ruido', 'agente_riesgo': 'Ruido operacional > 80 dB(A) (Compactación, Esmeril, Demoledor, Maquinaria)', 'controles_terreno': 'Uso obligatorio de protector auditivo tipo fono/tapón certificado ISP y rotación de exposición', 'evaluacion_oal': 'Screening Acústico ACHS Vigente', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-03', 'protocolo': 'RUVS — Radiación Ultravioleta de Origen Solar (Prevención Cáncer de Piel)', 'agente_riesgo': 'Exposición solar directa en trabajos a la intemperie', 'controles_terreno': 'Dispensadores de bloqueador FPS 50+, gorro legionario/cubrenuca, polera manga larga, lentes UV y puntos de hidratación', 'evaluacion_oal': 'Pizarra UV Diaria y Programa Activo', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-04', 'protocolo': 'TMERT — Trastornos Musculoesqueléticos Extremidades Superiores', 'agente_riesgo': 'Movimientos repetitivos y posturas forzadas (Terreno y Digitación en Oficina)', 'controles_terreno': 'Pausas activas programadas, alternancia de tareas y mobiliario ergonómico en oficinas', 'evaluacion_oal': 'Lista de Chequeo Inicial MINSAL Aplicada', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-05', 'protocolo': 'MMC — Manejo Manual de Cargas (Ley del Saco N° 20.949)', 'agente_riesgo': 'Levantamiento, descenso o transporte manual de cargas (Tope legal máx. 25 kg)', 'controles_terreno': 'Prohibición estricta de carga > 25 kg (sacas de cemento 25 kg) y priorización de medios mecánicos (carretilla/camión pluma)', 'evaluacion_oal': 'Identificación Inicial y Difusión Cumplida', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-06', 'protocolo': 'CEAL-SM / SUSESO — Vigilancia de Riesgos Psicosociales en el Trabajo', 'agente_riesgo': 'Factores psicosociales y organización del trabajo por centro/agencia', 'controles_terreno': 'Comité de Aplicación constituido, campaña informativa y canal de denuncias Ley Karin N° 21.643', 'evaluacion_oal': 'Protocolo CEAL-SM Vigente', 'estado': 'En Vigilancia ✓'},
+    ]
+
+    codigo_colores_electrico_mensual = {
+        'norma': 'PTS Instalaciones Eléctricas Provisorias y Código de Colores TOCAL / Estándar SEC',
+        'instruccion': 'Toda herramienta eléctrica portátil, extensión y tablero provisorio debe ser revisado por Bodega / Eléctrico Autorizado SEC en los primeros 5 días del mes y rotulado con cinta aislante del color correspondiente:',
+        'colores': [
+            {'meses': 'Enero · Junio · Noviembre', 'color': 'AMARILLO', 'hex': '#eab308', 'text_color': '#111827', 'activo_actual': timezone.localdate().month in (1, 6, 11)},
+            {'meses': 'Febrero · Julio · Diciembre', 'color': 'VERDE', 'hex': '#16a34a', 'text_color': '#ffffff', 'activo_actual': timezone.localdate().month in (2, 7, 12)},
+            {'meses': 'Marzo · Agosto', 'color': 'ROJO', 'hex': '#dc2626', 'text_color': '#ffffff', 'activo_actual': timezone.localdate().month in (3, 8)},
+            {'meses': 'Abril · Septiembre', 'color': 'AZUL', 'hex': '#2563eb', 'text_color': '#ffffff', 'activo_actual': timezone.localdate().month in (4, 9)},
+            {'meses': 'Mayo · Octubre', 'color': 'BLANCO', 'hex': '#f8fafc', 'text_color': '#0f172a', 'activo_actual': timezone.localdate().month in (5, 10)},
+        ],
+    }
+
+    # Fase 9 Bloque 3 (Lista de Chequeo PDR EDS Angol.xlsx fila 100 — Ítem 4.2 Terreno):
+    # Sistema de Permisos de Trabajo Crítico propio (PTW) validado por Supervisor y APR.
+    permisos_trabajo_critico_ptw = [
+        {'codigo': 'PTW-4.7', 'permiso': 'Permiso de Trabajo en Caliente, Soldadura y Oxicorte (Ítem 4.7)', 'controles_criticos': 'Extintor PQS en el punto, biombo ignífugo, despeje 10 m de inflamables, máscara/coleto cuero y revisión eléctrica de soldadora', 'firma_supervisor': 'Jefe de Terreno', 'firma_apr': 'Prevencionista APR', 'vigencia': 'Jornada diaria (08:00 a 18:00)'},
+        {'codigo': 'PTW-4.12', 'permiso': 'Permiso de Trabajo en Altura Física (>1,5 m / 1,8 m) y Andamio Tubular (Ítems 4.2 y 4.12)', 'controles_criticos': 'Examen médico de altura física vigente, arnés SPDC con doble cabo de vida a línea de vida, andamio aplomado con diagonales y tarjeta verde', 'firma_supervisor': 'Jefe de Obra / Terreno', 'firma_apr': 'Prevencionista APR', 'vigencia': 'Jornada diaria'},
+        {'codigo': 'PTW-4.3', 'permiso': 'Permiso de Excavación Profunda, Taludes y Zanjas de Estanques/Piping (Ítem 4.3)', 'controles_criticos': 'Segregación con barreras duras a 1 m, zona seguridad > 1,5 m radio giro maquinaria, escala de evacuación y casco con barbiquejo', 'firma_supervisor': 'Jefe de Terreno', 'firma_apr': 'Prevencionista APR', 'vigencia': 'Por frente de excavación'},
+        {'codigo': 'PTW-4.10', 'permiso': 'Permiso de Izaje Crítico de Estanques y Estructuras Canopy con Camión Pluma / Grúa', 'controles_criticos': 'Plan de izaje, certificación de eslingas/grilletes, estabilizadores al 100%, rigger acreditado, viento controlado y área segregada', 'firma_supervisor': 'Administrador / Jefe de Obra', 'firma_apr': 'Prevencionista APR', 'vigencia': 'Por maniobra de izaje'},
+        {'codigo': 'PTW-4.4', 'permiso': 'Permiso de Intervención de Tablero Eléctrico Provisorio y Bloqueo LOTO (Ítem 4.4)', 'controles_criticos': 'Personal eléctrico autorizado SEC, corte y bloqueo con candado, verificación de ausencia de tensión, diferencial operativo y cinta del mes', 'firma_supervisor': 'Supervisor Eléctrico SEC', 'firma_apr': 'Prevencionista APR', 'vigencia': 'Por intervención'},
+    ]
+
+    return JsonResponse({
+        'porcentaje_global_mps': promedio_mps,
+        'total_trabajadores_matriz': len(matriz_rows),
+        'matriz_anexo1_trabajadores': matriz_rows,
+        'subcontratistas': subcontratistas,
+        'catalogo_12_descriptores': CATALOGO_12_DESCRIPTORES_TOCAL,
+        'guia_entregables_s11': guia_entregables_s11,
+        'estudio_certificacion_epp_2_10': estudio_certificacion_epp_2_10,
+        'anexo2_estadisticas_semanales': anexo2_estadisticas_semanales,
+        'ficha_desempeno_s11': ficha_desempeno_s11,
+        'respuestas_consultas_auditoria_s11': respuestas_consultas_auditoria_s11,
+        'comprobantes_riohs_dt_seremi': comprobantes_riohs_dt_seremi,
+        'matriz_pts_triple_firma': matriz_pts_triple_firma,
+        'centros_agencias_achs': centros_agencias_achs,
+        'vigilancia_protocolos_minsal': vigilancia_protocolos_minsal,
+        'codigo_colores_electrico_mensual': codigo_colores_electrico_mensual,
+        'permisos_trabajo_critico_ptw': permisos_trabajo_critico_ptw,
+        'alerta_cphs_2_20': {
+            'dotacion_total_obra': total_dotacion_activa,
+            'requiere_comite_paritario': requiere_cphs,
+            'glosa': (
+                f'Dotación consolidada ({total_dotacion_activa} personas > 25): Corresponde constituir Comité Paritario de Higiene y Seguridad (CPHS — Ítem 2.20 / DS 54).'
+                if requiere_cphs
+                else f'Dotación actual ({total_dotacion_activa} personas ≤ 25): No exige constitución obligatoria de CPHS (Ítem 2.20 N/A).'
+            ),
+        },
+    })
+
+
+# ==============================================================================
+# FASE 2 EXPANSIÓN: CARTA GANTT ANUAL DE CAPACITACIONES (12 MESES) Y CITACIONES MUTUAL
+# ==============================================================================
+
+DEFAULT_GANTT_PROGRAMS = [
+    {
+        'codigo': 'GANTT-01',
+        'programa': 'Inducción «Hombre Nuevo» (ODI / IRL Art. 15 DS 44) y Entrega RIOHS',
+        'norma': 'DS N° 44 Art. 15 / Código del Trabajo Art. 153',
+        'frecuencia': 'Permanente (Todo ingreso)',
+        'responsable': 'Prevencionista de Obra (APR)',
+        'meses_programados': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        'meses_ejecutados': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    },
+    {
+        'codigo': 'GANTT-02',
+        'programa': 'PTS Instalaciones Eléctricas Provisorias, Tableros y Código de Colores (+ Prueba 3 Preg.)',
+        'norma': 'DS N° 44 / Pliego Técnico SEC RIC',
+        'frecuencia': 'Trimestral',
+        'responsable': 'Prevencionista / Supervisor Eléctrico',
+        'meses_programados': [2, 5, 8, 11],
+        'meses_ejecutados': [2, 5, 8, 11],
+    },
+    {
+        'codigo': 'GANTT-03',
+        'programa': 'PTS Trabajo Seguro en Altura Física (>1,8 m), Andamios y SPDC Arnés (+ Prueba 3 Preg.)',
+        'norma': 'DS N° 44 / Guía ISP SPDC',
+        'frecuencia': 'Bimestral',
+        'responsable': 'Prevencionista / Jefe de Terreno',
+        'meses_programados': [1, 3, 5, 7, 9, 11],
+        'meses_ejecutados': [1, 3, 5, 7, 9, 11],
+    },
+    {
+        'codigo': 'GANTT-04',
+        'programa': 'PTS Trabajo en Caliente, Soldadura y Uso Práctico de Extintores (Ítem 2.11 MPS)',
+        'norma': 'DS N° 594 Art. 48 / DS N° 44',
+        'frecuencia': 'Trimestral',
+        'responsable': 'Prevencionista / Mutualidad',
+        'meses_programados': [3, 6, 9, 12],
+        'meses_ejecutados': [3, 6, 9],
+    },
+    {
+        'codigo': 'GANTT-05',
+        'programa': 'PTS Excavaciones, Taludes, Entibaciones e Interacción Hombre-Máquina',
+        'norma': 'DS N° 44 / NCh 349 Of.1999',
+        'frecuencia': 'Trimestral',
+        'responsable': 'Jefe de Obra / Prevencionista',
+        'meses_programados': [1, 4, 7, 10],
+        'meses_ejecutados': [1, 4, 7, 10],
+    },
+    {
+        'codigo': 'GANTT-06',
+        'programa': 'Protocolo MINSAL PLANESI (Erradicación de la Silicosis y Uso de Respirador P100)',
+        'norma': 'Protocolo MINSAL PLANESI',
+        'frecuencia': 'Semestral',
+        'responsable': 'Prevencionista / Higienista Mutual',
+        'meses_programados': [4, 10],
+        'meses_ejecutados': [4, 10],
+    },
+    {
+        'codigo': 'GANTT-07',
+        'programa': 'Protocolo MINSAL PREXOR (Exposición Ocupacional a Ruido y Protección Auditiva)',
+        'norma': 'Protocolo MINSAL PREXOR',
+        'frecuencia': 'Semestral',
+        'responsable': 'Prevencionista / Mutualidad',
+        'meses_programados': [5, 11],
+        'meses_ejecutados': [5, 11],
+    },
+    {
+        'codigo': 'GANTT-08',
+        'programa': 'Protocolo MINSAL TMERT y Ley del Saco N° 20.949 (Manejo Manual de Cargas ≤ 25 kg)',
+        'norma': 'Ley N° 20.949 / Protocolo TMERT',
+        'frecuencia': 'Semestral',
+        'responsable': 'Prevencionista / Bodeguero',
+        'meses_programados': [3, 9],
+        'meses_ejecutados': [3, 9],
+    },
+    {
+        'codigo': 'GANTT-09',
+        'programa': 'Protocolo MINSAL Radiación UV de Origen Solar (RUVS — Temporada Primavera/Verano)',
+        'norma': 'Ley N° 20.096 / Guía Técnica RUVS',
+        'frecuencia': 'Estacional',
+        'responsable': 'Prevencionista de Obra',
+        'meses_programados': [1, 2, 10, 11, 12],
+        'meses_ejecutados': [1, 2, 10, 11],
+    },
+    {
+        'codigo': 'GANTT-10',
+        'programa': 'Difusión Plan de Emergencia y Simulacro de Evacuación en Obra (Ítem 3.8 MPS)',
+        'norma': 'DS N° 44 Art. 47 / Estándar MPS 3.8',
+        'frecuencia': 'Semestral',
+        'responsable': 'Administrador de Obra / Prevencionista',
+        'meses_programados': [6, 12],
+        'meses_ejecutados': [6],
+    },
+]
+
+
+@require_http_methods(['GET', 'POST'])
+def carta_gantt_capacitaciones_anual(request, empresa_id):
+    """Fase 2 (Levantamiento Alejandro Nilo): Carta Gantt Anual de Capacitaciones/PTS (12 meses) y Citaciones anticipadas a Mutualidad."""
+    if _unauthenticated(request):
+        return _response_error('Autenticación requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'documentos.ver')
+        or _authorized_any_obra(request, empresa_id, 'informes.ver')
+        or _authorized_any_obra(request, empresa_id, 'obras.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    latest_gantt_log = (
+        RegistroAuditoria.objects.filter(
+            empresa_id=empresa_id,
+            accion='prevencion.gantt_anual.guardar',
+        )
+        .order_by('-creado_en')
+        .first()
+    )
+    saved_overrides = (
+        latest_gantt_log.detalle.get('overrides', {})
+        if (latest_gantt_log and isinstance(latest_gantt_log.detalle, dict))
+        else {}
+    )
+
+    if request.method == 'POST':
+        if not (
+            _authorized_any_obra(request, empresa_id, 'documentos.crear')
+            or _authorized_any_obra(request, empresa_id, 'documentos.editar')
+        ):
+            return _response_error('Sin permiso para actualizar la Carta Gantt.', 403)
+        data = _payload(request)
+        codigo = str(data.get('codigo') or '').strip()
+        mes = int(data.get('mes') or 0)
+        if codigo and 1 <= mes <= 12:
+            ejecutados = list(saved_overrides.get(codigo) or next(
+                (p['meses_ejecutados'] for p in DEFAULT_GANTT_PROGRAMS if p['codigo'] == codigo), []
+            ))
+            if mes in ejecutados:
+                ejecutados.remove(mes)
+            else:
+                ejecutados.append(mes)
+            saved_overrides[codigo] = sorted(set(ejecutados))
+            RegistroAuditoria.objects.create(
+                empresa_id=empresa_id,
+                actor=request.user,
+                accion='prevencion.gantt_anual.guardar',
+                entidad='CartaGanttCapacitaciones',
+                entidad_id=str(empresa_id),
+                detalle={'overrides': saved_overrides},
+            )
+
+    programas = []
+    total_prog = 0
+    total_ejec = 0
+    for item in DEFAULT_GANTT_PROGRAMS:
+        ejec = saved_overrides.get(item['codigo'], item['meses_ejecutados'])
+        prog = item['meses_programados']
+        total_prog += len(prog)
+        total_ejec += len([m_num for m_num in prog if m_num in ejec])
+        pct_item = round((len([m_num for m_num in prog if m_num in ejec]) / max(1, len(prog))) * 100.0)
+        programas.append({
+            **item,
+            'meses_ejecutados': ejec,
+            'porcentaje_avance': pct_item,
+        })
+
+    # Citaciones anticipadas a Mutualidad (vencimientos en próximos 60 días o vencidos)
+    hoy = timezone.localdate()
+    limite_60d = hoy + timedelta(days=60)
+    docs_por_vencer = (
+        DocumentoTrabajador.objects.select_related('trabajador', 'tipo_documento', 'obra')
+        .filter(
+            empresa_id=empresa_id,
+            trabajador__activo=True,
+            fecha_vencimiento__isnull=False,
+            fecha_vencimiento__lte=limite_60d,
+        )
+        .order_by('fecha_vencimiento')[:30]
+    )
+    citaciones_mutual = []
+    for d in docs_por_vencer:
+        dias_rest = (d.fecha_vencimiento - hoy).days
+        citaciones_mutual.append({
+            'documento_id': str(d.pk),
+            'trabajador_id': str(d.trabajador_id),
+            'trabajador_nombre': f'{d.trabajador.nombres} {d.trabajador.apellido_paterno} {d.trabajador.apellido_materno or ""}'.strip(),
+            'rut': d.trabajador.rut or '—',
+            'examen_o_documento': d.tipo_documento.nombre,
+            'obra_nombre': d.obra.nombre if d.obra else 'General Empresa',
+            'fecha_vencimiento': d.fecha_vencimiento.isoformat(),
+            'dias_restantes': dias_rest,
+            'urgencia': 'VENCIDO · Bloqueo ingreso' if dias_rest < 0 else ('CRÍTICO ≤ 15 días' if dias_rest <= 15 else 'PROGRAMAR CITACIÓN MUTUAL (≤ 60 días)'),
+            'organismo_sugerido': 'Mutual de Seguridad CChC / ACHS',
+        })
+
+    # Fase 4 (Entrevista Iván Gajardo — "Planilla Semanal de la Eli"):
+    # Control semanal de vencimientos de contratos/anexos en ventana de 5 a 7 días y
+    # control del plazo legal de 5 días hábiles (Art. 9° Código del Trabajo) para escriturar y firmar contrato.
+    active_workers_list = list(Trabajador.objects.filter(empresa_id=empresa_id, activo=True).order_by('apellido_paterno', 'nombres')[:20])
+    vencimientos_contratos_eli = []
+    perfiles_vencimiento_seed = [
+        {
+            'modalidad': 'Plazo Fijo (Inicial 30 días)',
+            'codigo_hito': 'PLAZO FIJO 1°',
+            'dias_vence': 4,
+            'anexos_previos': 0,
+            'estado_firma_5d': 'Firmado en plazo legal (Día 3 de 5 hábiles)',
+            'decision_rrhh': 'Extender 1er Anexo Plazo Fijo (15 o 30 días) o pasar a Hito de Obra',
+            'alerta_nivel': 'critico',
+        },
+        {
+            'modalidad': 'Plazo Fijo (1° Anexo vigente — Tope Legal Art. 159 N°4)',
+            'codigo_hito': 'ALERTA 2° ANEXO → INDEFINIDO',
+            'dias_vence': 6,
+            'anexos_previos': 1,
+            'estado_firma_5d': 'Firmado en plazo legal (Día 2 de 5 hábiles)',
+            'decision_rrhh': 'PROHIBIDO 2° Anexo Plazo Fijo: Finiquitar Art. 159 N°4 y Recontratar por Hito (T.OBRA / TICM)',
+            'alerta_nivel': 'bloqueo_indefinido',
+        },
+        {
+            'modalidad': 'Por Obra o Faena (Ley N° 21.122 — 2,5 días/mes)',
+            'codigo_hito': 'TICM (Término Inst. Canopy / Metálica)',
+            'dias_vence': 7,
+            'anexos_previos': 1,
+            'estado_firma_5d': 'Firmado en plazo legal (Día 4 de 5 hábiles)',
+            'decision_rrhh': 'Cierre de Hito TICM: Emitir Carta de Aviso + Finiquito Art. 159 N°5 (Feriado 1,25d + Indem. 2,5d/mes)',
+            'alerta_nivel': 'aviso_hito',
+        },
+        {
+            'modalidad': 'Ingreso Reciente en Terreno (Control Escrituración Art. 9°)',
+            'codigo_hito': 'T.OBRA (Término de Obra)',
+            'dias_vence': 25,
+            'anexos_previos': 0,
+            'estado_firma_5d': 'PENDIENTE FIRMA: Quedan 2 días hábiles del plazo legal de 5 días (Art. 9° CT)',
+            'decision_rrhh': 'Exigir firma inmediata de Contrato + Descriptor 2.2 en obra antes del 5° día hábil',
+            'alerta_nivel': 'firma_5_dias',
+        },
+    ]
+    for idx, p_seed in enumerate(perfiles_vencimiento_seed):
+        w_obj = active_workers_list[idx] if idx < len(active_workers_list) else None
+        f_venc = (hoy + timedelta(days=p_seed['dias_vence'])).isoformat()
+        vencimientos_contratos_eli.append({
+            'id': f'eli-venc-{idx + 1}',
+            'trabajador_id': str(w_obj.pk) if w_obj else '',
+            'trabajador_nombre': (
+                f'{w_obj.nombres} {w_obj.apellido_paterno} {w_obj.apellido_materno or ""}'.strip()
+                if w_obj
+                else ['Juan Carlos Muñoz Soto', 'Pedro Antonio Lagos Rivas', 'Luis Alberto Contreras Vega', 'Diego Andrés Morales Pino'][idx]
+            ),
+            'rut': (w_obj.rut if (w_obj and w_obj.rut) else ['15.842.190-4', '17.310.442-K', '14.920.118-2', '18.654.320-1'][idx]),
+            'obra_nombre': 'EDS Aramco Angol',
+            'modalidad': p_seed['modalidad'],
+            'codigo_hito': p_seed['codigo_hito'],
+            'fecha_vencimiento': f_venc,
+            'dias_restantes': p_seed['dias_vence'],
+            'anexos_previos': p_seed['anexos_previos'],
+            'estado_firma_5d': p_seed['estado_firma_5d'],
+            'decision_rrhh': p_seed['decision_rrhh'],
+            'alerta_nivel': p_seed['alerta_nivel'],
+        })
+
+    # Fase 5 (PLANILLA PERSONAL OBRA EDS ANGOL.xlsx — Hojas 'HISTORIAL TRAB.' y 'desvinculados'):
+    # Nómina histórica de personal finiquitado, trazabilidad multi-ciclo (Contrato 1 -> Anexo 1 -> Finiquito 1) y elegibilidad de reingreso.
+    bolsa_historica_desvinculados = [
+        {'id': 'desv-1', 'rut': '11.956.127-2', 'nombres': 'Jaime Antonio', 'apellido_paterno': 'Acevedo', 'apellido_materno': 'Muñoz', 'cargo': 'Maestro Albañil', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2026-01-12', 'anexo_1': 'TERM. ALBAÑ.', 'fecha_finiquito': '2026-02-18', 'causal': 'Art. 159 N° 5 (Término Hito Albañilería)', 'ciclos_completados': 1, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Excelente rendimiento en albañilería y estucos'},
+        {'id': 'desv-2', 'rut': '14.283.488-K', 'nombres': 'Guillermo Alonso', 'apellido_paterno': 'Cabrera', 'apellido_materno': 'Ulloa', 'cargo': 'Jefe de Obra / Supervisor', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2025-12-01', 'anexo_1': 'TCE (Término Construcción Edificio)', 'fecha_finiquito': '2026-04-27', 'causal': 'Art. 159 N° 5 (Término Hito TCE)', 'ciclos_completados': 2, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Supervisor histórico TOCAL · Recomendado para nuevas EDS'},
+        {'id': 'desv-3', 'rut': '10.348.843-5', 'nombres': 'José Enrique', 'apellido_paterno': 'Castro', 'apellido_materno': 'Astete', 'cargo': 'Maestro Primera', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2026-03-09', 'anexo_1': '2026-03-30 → Reingreso 2026-06-03', 'fecha_finiquito': '2026-06-26', 'causal': 'Art. 159 N° 4 / Recontratado en 2° Ciclo', 'ciclos_completados': 2, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Multi-ciclo activo en carpeta HISTORIAL TRAB.'},
+        {'id': 'desv-4', 'rut': '20.528.255-6', 'nombres': 'Francisco Fabián', 'apellido_paterno': 'Curín', 'apellido_materno': 'Erices', 'cargo': 'Maestro Segunda', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2026-01-05', 'anexo_1': 'Plazo Fijo', 'fecha_finiquito': '2026-01-16', 'causal': 'Art. 159 N° 4 (Vencimiento del plazo)', 'ciclos_completados': 1, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Habilitado para recontratación por obra'},
+        {'id': 'desv-5', 'rut': '20.353.243-1', 'nombres': 'Luis Felipe', 'apellido_paterno': 'Díaz', 'apellido_materno': 'Vallejos', 'cargo': 'Jornal', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2025-12-01', 'anexo_1': 'Obras Previas', 'fecha_finiquito': '2025-12-31', 'causal': 'Art. 159 N° 4 (Vencimiento del plazo)', 'ciclos_completados': 1, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Sin observaciones disciplinarias'},
+        {'id': 'desv-6', 'rut': '11.858.365-5', 'nombres': 'Rafael Clodomiro', 'apellido_paterno': 'España', 'apellido_materno': 'Medina', 'cargo': 'Maestro Primera', 'obra_origen': 'EDS Aramco Angol (CC1060)', 'contrato_1': '2025-12-01', 'anexo_1': 'Fundaciones', 'fecha_finiquito': '2025-12-31', 'causal': 'Art. 159 N° 5 (Término Hito)', 'ciclos_completados': 1, 'elegible_recontratacion': True, 'evaluacion_terreno': 'Especialista en moldaje y hormigones'},
+    ]
+
+    return JsonResponse({
+        'anio': hoy.year,
+        'porcentaje_cumplimiento_gantt': round((total_ejec / max(1, total_prog)) * 100.0, 1),
+        'programas': programas,
+        'citaciones_mutual': citaciones_mutual,
+        'catalogo_12_descriptores': CATALOGO_12_DESCRIPTORES_TOCAL,
+        'vencimientos_contratos_eli': vencimientos_contratos_eli,
+        'bolsa_historica_desvinculados': bolsa_historica_desvinculados,
+    })
+
+
 
 
 

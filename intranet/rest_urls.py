@@ -34,6 +34,7 @@ urlpatterns = [
     path('obras/<str:obra_id>/informes', a.reports),
     path('obras/<str:obra_id>/informes/<str:pk>', a.report_detail),
     path('obras/<str:obra_id>/informes/<str:pk>/pdf', a.report_pdf),
+    path('obras/<str:obra_id>/informes/<str:pk>/print', a.report_print),
     path('ventas', a.sales),
     path('ventas/documentos', a.sales_docs),
     path('ventas/documentos/nuevo', a.sales_doc),

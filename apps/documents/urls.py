@@ -51,4 +51,9 @@ urlpatterns = [
     path('empresas/<uuid:empresa_id>/consulta-terreno/', views_extended.consulta_terreno_rf15, name='documentos-consulta-terreno'),
     path('empresas/<uuid:empresa_id>/checklists/', views_extended.checklists_digitales_rf12, name='documentos-checklists'),
     path('empresas/<uuid:empresa_id>/dossier-fuf-ds44/', views_extended.dossier_fiscalizacion_fuf_ds44, name='documentos-dossier-fuf-ds44'),
+    # Bloques 1, 2 y 3 Expansión Documental TOCAL: Ciclo Laboral/Finiquitos, Accidentes/DS 67 y Matriz MPS/Subcontratos F30
+    path('empresas/<uuid:empresa_id>/trabajadores/<str:trabajador_id>/ciclo-laboral/', views_extended.ciclo_laboral_trabajador, name='documentos-trabajador-ciclo-laboral'),
+    path('empresas/<uuid:empresa_id>/accidentes-ds67/', views_extended.accidentes_y_tasa_ds67, name='documentos-accidentes-ds67'),
+    path('empresas/<uuid:empresa_id>/auditoria-mps-subcontratos/', views_extended.auditoria_mps_y_subcontratos, name='documentos-auditoria-mps-subcontratos'),
+    path('empresas/<uuid:empresa_id>/carta-gantt-capacitaciones/', views_extended.carta_gantt_capacitaciones_anual, name='documentos-carta-gantt-capacitaciones'),
 ]
