@@ -74,6 +74,8 @@ if "test" in sys.argv and os.getenv("DJANGO_TEST_USE_PROD_DB", "0") != "1":
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": ":memory:",
     }
+elif DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3":
+    DATABASES["default"].setdefault("OPTIONS", {})["timeout"] = 30
 elif DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
     db_host = DATABASES["default"].get("HOST") or ""
     if db_host.startswith("db.") and db_host.endswith(".supabase.co") and os.getenv("SUPABASE_DIRECT_IPV6", "0") != "1":
@@ -188,3 +190,14 @@ if not DEBUG:
         raise ImproperlyConfigured(
             "Configura las credenciales privadas de Supabase."
         )
+
+from django.db.backends.signals import connection_created
+from django.dispatch import receiver
+
+@receiver(connection_created)
+def configure_sqlite_pragmas(sender, connection, **kwargs):
+    if connection.vendor == "sqlite":
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA journal_mode = WAL;")
+            cursor.execute("PRAGMA synchronous = NORMAL;")
+            cursor.execute("PRAGMA busy_timeout = 30000;")

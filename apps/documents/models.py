@@ -654,3 +654,164 @@ class EntregaEPP(models.Model):
         if errores:
             raise ValidationError(errores)
 
+
+# ==============================================================================
+# CICLO LABORAL, CONTRATOS Y FINIQUITOS (LEY 21.327 / LEY 21.122 / ART. 159)
+# ==============================================================================
+
+class ContratoTrabajo(models.Model):
+    """Contrato laboral con trazabilidad de escrituracion, DT y alertas de reconfiguracion legal."""
+    TIPOS_CONTRATO = [
+        ('plazo_fijo', 'Plazo Fijo'),
+        ('por_obra', 'Por Obra o Faena'),
+        ('indefinido', 'Indefinido'),
+    ]
+    ESTADOS = [
+        ('borrador', 'Borrador'),
+        ('escriturado', 'Escriturado'),
+        ('firmado', 'Firmado'),
+        ('vigente', 'Vigente'),
+        ('finiquitado', 'Finiquitado'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    empresa = models.ForeignKey('authorization.Empresa', on_delete=models.PROTECT, related_name='contratos_trabajo')
+    trabajador = models.ForeignKey('intranet.Trabajador', on_delete=models.PROTECT, related_name='contratos')
+    obra = models.ForeignKey('intranet.Obra', on_delete=models.PROTECT, null=True, blank=True, related_name='contratos')
+    cargo = models.ForeignKey('intranet.Cargo', on_delete=models.PROTECT, null=True, blank=True, related_name='contratos')
+    cargo_nombre = models.CharField(max_length=150, blank=True)
+    obra_nombre = models.CharField(max_length=150, blank=True)
+
+    tipo_contrato = models.CharField(max_length=32, choices=TIPOS_CONTRATO, default='por_obra')
+    tipo_contrato_original = models.CharField(max_length=32, default='por_obra')
+    fecha_ingreso = models.DateField()
+    fecha_vencimiento = models.DateField(null=True, blank=True)
+    fecha_firma_trabajador = models.DateField(null=True, blank=True)
+    fecha_firma_empleador = models.DateField(null=True, blank=True)
+    fecha_registro_dt = models.DateField(null=True, blank=True)
+    estado = models.CharField(max_length=32, choices=ESTADOS, default='vigente')
+
+    # Remuneraciones y jornada
+    sueldo_base_clp = models.IntegerField(default=780000)
+    gratificacion_mensual_clp = models.IntegerField(default=195000)
+    colacion_clp = models.IntegerField(default=65000)
+    movilizacion_clp = models.IntegerField(default=65000)
+    sueldo_liquido_pactado_clp = models.IntegerField(default=895000)
+    jornada = models.CharField(max_length=200, default='44 horas semanales')
+
+    # Ficha personal y previsional
+    afp = models.CharField(max_length=100, default='AFP Modelo')
+    salud = models.CharField(max_length=100, default='FONASA')
+    estado_civil = models.CharField(max_length=50, blank=True, default='Soltero(a)')
+    nacionalidad = models.CharField(max_length=50, blank=True, default='Chilena')
+    fecha_nacimiento = models.DateField(null=True, blank=True)
+    correo_electronico_dt = models.CharField(max_length=150, blank=True)
+    domicilio = models.TextField(blank=True)
+
+    # Operacion y logistica obra
+    codigo_hito_obra = models.CharField(max_length=100, blank=True, default='T.OBRA')
+    emergencia_nombre = models.CharField(max_length=150, blank=True)
+    emergencia_parentesco = models.CharField(max_length=100, blank=True)
+    emergencia_telefono = models.CharField(max_length=50, blank=True)
+    banco = models.CharField(max_length=100, blank=True, default='BancoEstado')
+    tipo_cuenta = models.CharField(max_length=100, blank=True, default='CuentaRUT / Vista')
+    numero_cuenta = models.CharField(max_length=50, blank=True)
+    talla_calzado = models.CharField(max_length=30, blank=True, default='42')
+    talla_camisa_geologo = models.CharField(max_length=30, blank=True, default='L')
+    talla_pantalon = models.CharField(max_length=30, blank=True, default='46')
+    talla_guantes = models.CharField(max_length=30, blank=True, default='L (9)')
+    creditos_caja_compensacion = models.CharField(max_length=50, default='NO')
+    paz_y_salvo_bodega = models.BooleanField(default=True)
+    elegible_recontratacion = models.BooleanField(default=True)
+
+    # Indicadores legales y alertas
+    alerta_indefinido = models.BooleanField(default=False)
+    alerta_legal_texto = models.TextField(blank=True)
+    escriturado_en_plazo = models.BooleanField(default=True)
+    registrado_dt_en_plazo = models.BooleanField(default=True)
+
+    creado_por = models.ForeignKey('intranet.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='contratos_creados')
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tocal_doc_contratos'
+        ordering = ['-fecha_ingreso', '-creado_en']
+
+    def __str__(self):
+        return f"Contrato {self.trabajador} ({self.tipo_contrato}) - {self.fecha_ingreso}"
+
+
+class AnexoContrato(models.Model):
+    """Anexo o prorroga contractual formal vinculada a un contrato laboral."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    contrato = models.ForeignKey(ContratoTrabajo, on_delete=models.CASCADE, related_name='anexos')
+    numero = models.PositiveIntegerField(default=1)
+    tipo_anexo = models.CharField(max_length=100, default='prorroga')
+    glosa = models.TextField()
+    fecha_anexo = models.DateField()
+    nuevo_vencimiento = models.DateField(null=True, blank=True)
+    fecha_firma_trabajador = models.DateField(null=True, blank=True)
+    fecha_registro_dt = models.DateField(null=True, blank=True)
+    firmado = models.BooleanField(default=False)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'tocal_doc_contrato_anexos'
+        ordering = ['numero', 'creado_en']
+
+    def __str__(self):
+        return f"Anexo N {self.numero} Contrato {self.contrato_id}"
+
+
+class FiniquitoTrabajador(models.Model):
+    """Registro formal de finiquito con calculo Art. 177, Art. 163 bis/inc 3 y trazabilidad DT."""
+    ESTADOS = [
+        ('borrador', 'Borrador'),
+        ('emitido', 'Emitido'),
+        ('pagado', 'Pagado'),
+        ('ratificado', 'Ratificado'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    empresa = models.ForeignKey('authorization.Empresa', on_delete=models.PROTECT, related_name='finiquitos_trabajadores')
+    contrato = models.ForeignKey(ContratoTrabajo, on_delete=models.SET_NULL, null=True, blank=True, related_name='finiquitos')
+    trabajador = models.ForeignKey('intranet.Trabajador', on_delete=models.PROTECT, related_name='finiquitos')
+    obra = models.ForeignKey('intranet.Obra', on_delete=models.SET_NULL, null=True, blank=True, related_name='finiquitos')
+    cargo = models.CharField(max_length=150, blank=True)
+
+    causal_codigo = models.CharField(max_length=50, default='art_159_5')
+    causal_texto = models.TextField(blank=True)
+    fecha_inicio = models.DateField()
+    fecha_termino = models.DateField()
+    dias_trabajados = models.PositiveIntegerField(default=0)
+    dias_habiles_feriado_prop = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+
+    monto_feriado_proporcional_clp = models.IntegerField(default=0)
+    monto_indemnizacion_ley21122_clp = models.IntegerField(default=0)
+    monto_indemnizacion_anios_servicio_clp = models.IntegerField(default=0)
+    monto_indemnizacion_aviso_previo_clp = models.IntegerField(default=0)
+    remuneracion_pendiente_dias_clp = models.IntegerField(default=0)
+    descuentos_anticipos_clp = models.IntegerField(default=0)
+    total_haberes_clp = models.IntegerField(default=0)
+    total_descuentos_clp = models.IntegerField(default=0)
+    total_liquido_pagar_clp = models.IntegerField(default=0)
+
+    fecha_pago_disposicion = models.DateField(null=True, blank=True)
+    fecha_ratificacion_finiquito = models.DateField(null=True, blank=True)
+    fecha_registro_dt = models.DateField(null=True, blank=True)
+    pagado_en_plazo_art177 = models.BooleanField(default=True)
+    registrado_dt_en_plazo = models.BooleanField(default=True)
+    estado = models.CharField(max_length=32, choices=ESTADOS, default='emitido')
+
+    emitido_por = models.ForeignKey('intranet.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='finiquitos_emitidos')
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'tocal_doc_finiquitos'
+        ordering = ['-fecha_termino', '-creado_en']
+
+    def __str__(self):
+        return f"Finiquito {self.trabajador} ({self.causal_codigo}) - {self.fecha_termino}"
+
+

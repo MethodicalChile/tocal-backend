@@ -1,0 +1,1423 @@
+{
+  "total_documentos": 68,
+  "total_items_fuf": 60,
+  "documentos": [
+    {
+      "codigo": "TOCAL-GES-SGS-001",
+      "nombre": "Política de seguridad y salud en el trabajo",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1",
+      "art_ds44": "22, 64",
+      "aplica": "Sistema exigible o entidad de hasta 25 personas",
+      "contenido": "Compromisos de protección, cumplimiento y mejora continua. Incorporar participación y diálogo según el art. 22 cuando aplique.",
+      "tipo": "Política",
+      "codigo_anterior": "TOCAL-DS44-SGS-POL-001"
+    },
+    {
+      "codigo": "TOCAL-GES-SGS-002",
+      "nombre": "Estructura y responsabilidades del SGSST",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1",
+      "art_ds44": "22",
+      "aplica": "Cuando sea exigible el SGSST del art. 22",
+      "contenido": "Organigrama, funciones e interacción entre niveles, personas trabajadoras, CPHS y DPR según corresponda.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-SGS-DOC-002"
+    },
+    {
+      "codigo": "TOCAL-GES-SGS-003",
+      "nombre": "Diagnóstico inicial de la gestión preventiva",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1",
+      "art_ds44": "22",
+      "aplica": "Cuando sea exigible el SGSST del art. 22",
+      "contenido": "Considerar normativa aplicable y MIPER. Puede integrarse al SGSST.",
+      "tipo": "Informe",
+      "codigo_anterior": "TOCAL-DS44-SGS-INF-003"
+    },
+    {
+      "codigo": "TOCAL-GES-SGS-004",
+      "nombre": "Evaluación o auditoría periódica del SGSST",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1",
+      "art_ds44": "22",
+      "aplica": "Cuando sea exigible el SGSST del art. 22",
+      "contenido": "Documentar alcance, resultados y hallazgos. Puede integrarse a la evaluación del programa si cubre ambos alcances.",
+      "tipo": "Informe",
+      "codigo_anterior": "TOCAL-DS44-SGS-INF-004"
+    },
+    {
+      "codigo": "TOCAL-GES-SGS-005",
+      "nombre": "Registro de acciones preventivas, correctivas y de mejora",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1, 20, 58, 59",
+      "art_ds44": "14, 22, 70, 71, 72",
+      "aplica": "Según resultados y medidas aplicables",
+      "contenido": "Registrar origen, medida, plazo, responsable, evidencia de cierre y eficacia.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-SGS-REG-005"
+    },
+    {
+      "codigo": "TOCAL-SEG-MIP-001",
+      "nombre": "Matriz de identificación de peligros y evaluación de riesgos (MIPER)",
+      "tema": "Seguridad",
+      "item_fuf": "1, 2, 3, 4, 5, 6, 13",
+      "art_ds44": "7, 9, 11, 12, 22, 64",
+      "aplica": "General",
+      "contenido": "Todos los procesos, tareas y puestos. Considerar riesgos ergonómicos, psicosociales, acoso, incidentes, vigilancia, enfoque de género y especial sensibilidad. Identificar peligro, nivel y controles. Revisar al menos anualmente y ante gatillantes del art. 7.",
+      "tipo": "Matriz o índice",
+      "codigo_anterior": "TOCAL-DS44-MIP-MAT-001"
+    },
+    {
+      "codigo": "TOCAL-SEG-MIP-002",
+      "nombre": "Respaldo de difusión y revisión de la MIPER",
+      "tema": "Seguridad",
+      "item_fuf": "4, 6",
+      "art_ds44": "7, 64, 72",
+      "aplica": "General",
+      "contenido": "Indicar fecha, versión, disponibilidad, personas trabajadoras y línea de mando. Incluir representantes, CPHS, delegado y sindicatos según corresponda. El historial puede quedar en la matriz.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-MIP-REG-002"
+    },
+    {
+      "codigo": "TOCAL-SEG-MIP-003",
+      "nombre": "Autoevaluación aplicada del organismo administrador",
+      "tema": "Seguridad",
+      "item_fuf": "7",
+      "art_ds44": "64 Nº 2",
+      "aplica": "Entidad empleadora de hasta 25 personas",
+      "contenido": "Conservar resultado ambiental, psicosocial, ergonómico y normativo e incorporarlo a la MIPER. El FUF cita inc. 1.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-MIP-REG-003"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-001",
+      "nombre": "Programa de trabajo preventivo aprobado",
+      "tema": "Seguridad",
+      "item_fuf": "1, 8, 9, 10, 11, 20, 23",
+      "art_ds44": "8, 14, 16, 22, 64 Nº 3",
+      "aplica": "General",
+      "contenido": "Dentro de 30 días corridos desde la confección o actualización de la MIPER. Aprobación fechada del representante legal. Incluir medidas, plazos, responsables, alcohol y drogas, vida saludable, conducción si aplica y periodicidad de control y capacitación.",
+      "tipo": "Programa",
+      "codigo_anterior": "TOCAL-DS44-PTR-PRO-001"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-002",
+      "nombre": "Constancia de difusión del programa preventivo",
+      "tema": "Seguridad",
+      "item_fuf": "11, 33",
+      "art_ds44": "8, 22, 37, 72",
+      "aplica": "General. Destinatarios según estructura y centro compartido",
+      "contenido": "Difusión previa a la ejecución y remisión al CPHS cuando corresponda. Según art. 22, considerar DPR y otras entidades del centro compartido cuando aplique.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-PTR-REG-002"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-003",
+      "nombre": "Manuales, instrucciones y fichas técnicas de equipos",
+      "tema": "Seguridad",
+      "item_fuf": "12",
+      "art_ds44": "10",
+      "aplica": "Uso de máquinas, equipos o elementos de trabajo",
+      "contenido": "Controlar los documentos disponibles del fabricante o proveedor, por equipo y versión. Registrar información de su contenido sustancial.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-PTR-EXT-003"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-004",
+      "nombre": "Procedimiento de trabajo seguro en máquinas y equipos",
+      "tema": "Seguridad",
+      "item_fuf": "12, 22",
+      "art_ds44": "10, 15",
+      "aplica": "Máquinas, equipos o herramientas motrices con riesgo de atrapamiento, corte, lesión o amputación",
+      "contenido": "Incluir operación, mantención preventiva, controles de funcionamiento y protecciones. Puede incorporar el programa de mantención.",
+      "tipo": "Procedimiento",
+      "codigo_anterior": "TOCAL-DS44-PTR-PRC-004"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-005",
+      "nombre": "Registro de inspecciones, mantenciones y controles operacionales",
+      "tema": "Seguridad",
+      "item_fuf": "12, 13",
+      "art_ds44": "8–12, 72",
+      "aplica": "Según equipos y controles implementados",
+      "contenido": "Evidencia sugerida de operación segura y protección colectiva. Identificar equipo, control, hallazgos y correcciones.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-PTR-REG-005"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-006",
+      "nombre": "Registro de información y capacitación en uso seguro de máquinas",
+      "tema": "Seguridad",
+      "item_fuf": "12",
+      "art_ds44": "10, 72",
+      "aplica": "Personas expuestas a riesgos por el uso de equipos",
+      "contenido": "Identificar equipo, riesgos, instrucciones difundidas, personas y fecha. Puede integrarse al registro de formación.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-PTR-REG-006"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-007",
+      "nombre": "Selección de controles colectivos y EPP por puesto o riesgo",
+      "tema": "Seguridad",
+      "item_fuf": "13, 15",
+      "art_ds44": "9, 12, 13",
+      "aplica": "Riesgos con controles y, para EPP, riesgo residual",
+      "contenido": "Evidencia sugerida. Puede quedar en la MIPER. Registrar justificación del EPP según el riesgo residual.",
+      "tipo": "Matriz o índice",
+      "codigo_anterior": "TOCAL-DS44-PTR-MAT-007"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-008",
+      "nombre": "Registro de entrega gratuita y recambio de EPP",
+      "tema": "Seguridad",
+      "item_fuf": "14, 15",
+      "art_ds44": "13, 72",
+      "aplica": "Cuando corresponda entregar EPP",
+      "contenido": "Evidencia sugerida por persona. Identificar EPP, fecha de entrega o recambio y recepción.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-PTR-REG-008"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-009",
+      "nombre": "Certificados de calidad o respaldo de registro ISP de los EPP",
+      "tema": "Seguridad",
+      "item_fuf": "16",
+      "art_ds44": "13",
+      "aplica": "EPP utilizados",
+      "contenido": "Vincular al modelo efectivamente entregado, según corresponda.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-PTR-EXT-009"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-010",
+      "nombre": "Procedimiento de selección, uso, mantenimiento y recambio de EPP",
+      "tema": "Seguridad",
+      "item_fuf": "17, 52",
+      "art_ds44": "13, 58 Nº 2 e)",
+      "aplica": "Cuando se utilicen EPP",
+      "contenido": "Incluir reposición y exigencias sanitarias. Referenciar en el reglamento interno según corresponda.",
+      "tipo": "Procedimiento",
+      "codigo_anterior": "TOCAL-DS44-PTR-PRC-010"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-011",
+      "nombre": "Programa de capacitación sobre uso y mantención de EPP",
+      "tema": "Seguridad",
+      "item_fuf": "18",
+      "art_ds44": "13",
+      "aplica": "Personas usuarias de EPP",
+      "contenido": "Mínimo una hora cronológica. Reforzar anualmente, al ingreso a las labores o cuando cambie el tipo de EPP. Puede incorporarse al programa preventivo.",
+      "tipo": "Programa",
+      "codigo_anterior": "TOCAL-DS44-PTR-PRO-011"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-012",
+      "nombre": "Registro de capacitación y reforzamiento en EPP",
+      "tema": "Seguridad",
+      "item_fuf": "18, 19",
+      "art_ds44": "13",
+      "aplica": "Personas usuarias de EPP",
+      "contenido": "Teoría y práctica, asistentes, relatores, evaluación y refuerzos. Cubrir partes, colocación, límites, limpieza, almacenamiento y chequeo diario.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-PTR-REG-012"
+    },
+    {
+      "codigo": "TOCAL-SEG-PTR-013",
+      "nombre": "Evaluación anual del programa preventivo",
+      "tema": "Seguridad",
+      "item_fuf": "20",
+      "art_ds44": "14, 52",
+      "aplica": "General",
+      "contenido": "Verificar cumplimiento y eficacia. Documentar medidas de mejora. Vincular al registro de acciones.",
+      "tipo": "Informe",
+      "codigo_anterior": "TOCAL-DS44-PTR-INF-013"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-001",
+      "nombre": "Información de riesgos laborales (IRL) por puesto o tarea",
+      "tema": "Capacitación e información",
+      "item_fuf": "21, 22",
+      "art_ds44": "15, 19",
+      "aplica": "General, según puesto o tarea",
+      "contenido": "Condiciones del lugar, riesgos, controles, métodos seguros, sustancias y emergencias, con actuación, evacuación y traslado.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-FOR-DOC-001"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-002",
+      "nombre": "Registro de entrega de la información de riesgos laborales",
+      "tema": "Capacitación e información",
+      "item_fuf": "21, 22",
+      "art_ds44": "15, 19, 72",
+      "aplica": "General",
+      "contenido": "Evidencia sugerida. Antes de iniciar y ante nuevo proceso o cambio de tecnología, materiales o sustancias. Conservar fecha, versión y recepción.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-FOR-REG-002"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-003",
+      "nombre": "Fichas de datos de seguridad y etiquetado",
+      "tema": "Capacitación e información",
+      "item_fuf": "22",
+      "art_ds44": "15 Nº 4",
+      "aplica": "Cuando se manipulen productos o sustancias",
+      "contenido": "Identificar productos, exposición, almacenamiento, EPP, uso y primeros auxilios. Controlar la versión del proveedor.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-FOR-EXT-003"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-004",
+      "nombre": "Métodos y procedimientos de trabajo seguro por tarea",
+      "tema": "Capacitación e información",
+      "item_fuf": "22, 52",
+      "art_ds44": "15, 58 Nº 2",
+      "aplica": "Según tareas, riesgos y contenido reglamentario",
+      "contenido": "Identificar los métodos aplicables a cada puesto. Referenciar procedimientos de equipos y los que correspondan al reglamento.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-FOR-DOC-004"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-005",
+      "nombre": "Temario y planificación del curso de prevención de riesgos",
+      "tema": "Capacitación e información",
+      "item_fuf": "23, 24",
+      "art_ds44": "16",
+      "aplica": "General",
+      "contenido": "Al menos 8 horas y periodicidad no superior a dos años. Enfoque de género. Cubrir riesgos, efectos, medidas, seguro y acceso asistencial, emergencias, señalética e incendios.",
+      "tipo": "Programa",
+      "codigo_anterior": "TOCAL-DS44-FOR-PRO-005"
+    },
+    {
+      "codigo": "TOCAL-CAP-FOR-006",
+      "nombre": "Registro de ejecución y evaluación de la capacitación preventiva",
+      "tema": "Capacitación e información",
+      "item_fuf": "23, 24",
+      "art_ds44": "16, 72",
+      "aplica": "General",
+      "contenido": "Conservar fechas, duración, asistentes, relator, temario y evidencia de evaluación aplicable.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-FOR-REG-006"
+    },
+    {
+      "codigo": "TOCAL-GES-PAR-001",
+      "nombre": "Actas o registros de consulta y participación",
+      "tema": "Gestión preventiva",
+      "item_fuf": "25, 33, 38, 39, 59",
+      "art_ds44": "17, 37, 47, 66, 71, 72",
+      "aplica": "Según representantes, cambios o investigaciones aplicables",
+      "contenido": "Evidenciar consulta ante cambios relevantes y participación en investigaciones y actividades. Puede respaldarse en actas del CPHS o del delegado.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-PAR-ACT-001"
+    },
+    {
+      "codigo": "TOCAL-EME-EME-001",
+      "nombre": "Registro de aviso, suspensión, evacuación y revisión de planes",
+      "tema": "Emergencias",
+      "item_fuf": "26, 27, 38",
+      "art_ds44": "18, 19, 47 Nº 7, 72",
+      "aplica": "Si sobreviene riesgo grave e inminente",
+      "contenido": "Documentar aviso inmediato, controles y suspensión o evacuación según proceda. Adjuntar aviso a Inspección cuando corresponda. Revisar programa preventivo y plan de emergencias e informar.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-EME-REG-001"
+    },
+    {
+      "codigo": "TOCAL-EME-EME-002",
+      "nombre": "Plan de gestión, reducción y respuesta ante emergencias y desastres",
+      "tema": "Emergencias",
+      "item_fuf": "22, 24, 27, 52",
+      "art_ds44": "19, 58 Nº 2 f–g",
+      "aplica": "General, por centro y riesgos previsibles",
+      "contenido": "Incluir riesgos internos y externos, actuación, evacuación y traslado. Incorporar o vincular procedimiento ante riesgo grave e inminente.",
+      "tipo": "Plan",
+      "codigo_anterior": "TOCAL-DS44-EME-PLN-002"
+    },
+    {
+      "codigo": "TOCAL-EME-EME-003",
+      "nombre": "Informe o acta de simulacro del plan",
+      "tema": "Emergencias",
+      "item_fuf": "28",
+      "art_ds44": "19, 72",
+      "aplica": "General",
+      "contenido": "Al menos una vez al año. Registrar escenario, ejecución, resultados, hallazgos y acciones.",
+      "tipo": "Informe",
+      "codigo_anterior": "TOCAL-DS44-EME-INF-003"
+    },
+    {
+      "codigo": "TOCAL-GES-COO-001",
+      "nombre": "Acta o registro de coordinación preventiva entre empresas",
+      "tema": "Gestión preventiva",
+      "item_fuf": "1, 29",
+      "art_ds44": "20, 22, 72",
+      "aplica": "Centro con dos o más empleadores o empleador e independientes",
+      "contenido": "Identificar partes, intercambio de riesgos, medidas y planes de emergencia, responsables y acuerdos. Anexar respaldos de comunicación.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-COO-ACT-001"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-001",
+      "nombre": "Designación de representantes del empleador y convocatoria a elección",
+      "tema": "Gestión preventiva",
+      "item_fuf": "30",
+      "art_ds44": "23, 26–28, 72",
+      "aplica": "CPHS exigible. Más de 25 personas en la unidad aplicable",
+      "contenido": "Archivar comunicación de designación, convocatoria y respaldo de difusión o notificación.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-CPH-REG-001"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-002",
+      "nombre": "Acta de elección de representantes de las personas trabajadoras",
+      "tema": "Gestión preventiva",
+      "item_fuf": "30",
+      "art_ds44": "23, 33",
+      "aplica": "CPHS exigible",
+      "contenido": "Conservar acta y constancias de remisión y archivo. Verificar resultados y contenido del art. 33.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-CPH-ACT-002"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-003",
+      "nombre": "Acta de constitución del CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "30, 32",
+      "art_ds44": "23, 35, 36",
+      "aplica": "CPHS exigible",
+      "contenido": "Identificar integrantes, presidencia y secretaría. Conservar comunicación al empleador y acta registrada.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-CPH-ACT-003"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-004",
+      "nombre": "Comprobante de registro del acta de constitución en la DT",
+      "tema": "Gestión preventiva",
+      "item_fuf": "32",
+      "art_ds44": "36",
+      "aplica": "CPHS exigible",
+      "contenido": "Dentro de 15 días hábiles desde elección de representantes de las personas trabajadoras.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-CPH-REG-004"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-005",
+      "nombre": "Certificados del curso de orientación del CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "31",
+      "art_ds44": "32",
+      "aplica": "Integrantes del CPHS según requisito aplicable",
+      "contenido": "Verificar formación previa o realización durante el primer semestre del mandato cuando corresponda.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-CPH-EXT-005"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-006",
+      "nombre": "Registro de facilidades y entrega documental al CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "33, 37",
+      "art_ds44": "37, 46, 72",
+      "aplica": "Si opera CPHS",
+      "contenido": "Respaldar acceso, tiempo, apoyo, información de accidentes, coordinación y acceso a la documentación preventiva.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-CPH-REG-006"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-007",
+      "nombre": "Actas de reuniones ordinarias y extraordinarias del CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "34, 35",
+      "art_ds44": "39, 40, 42",
+      "aplica": "Si opera CPHS",
+      "contenido": "Registrar materias, asistentes, acuerdos y plazos de medidas. Reunión ordinaria mensual y extraordinaria según art. 39.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-CPH-ACT-007"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-008",
+      "nombre": "Comunicaciones escritas de acuerdos del CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "36, 38",
+      "art_ds44": "42, 47, 72",
+      "aplica": "Si opera CPHS",
+      "contenido": "Conservar envío a la entidad empleadora y seguimiento. Puede integrarse a las actas si queda constancia del envío.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-CPH-REG-008"
+    },
+    {
+      "codigo": "TOCAL-GES-CPH-009",
+      "nombre": "Respaldo del cumplimiento de funciones del CPHS",
+      "tema": "Gestión preventiva",
+      "item_fuf": "38, 58, 59",
+      "art_ds44": "47, 70, 71, 72",
+      "aplica": "Si opera CPHS, según actividades o eventos",
+      "contenido": "Usar actas, inspecciones, capacitaciones, investigaciones, decisiones, medidas, avisos de riesgo y encargos del organismo administrador.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-CPH-REG-009"
+    },
+    {
+      "codigo": "TOCAL-GES-DEL-001",
+      "nombre": "Acta de asamblea y elección del delegado de SST",
+      "tema": "Gestión preventiva",
+      "item_fuf": "39, 40",
+      "art_ds44": "33, 37, 64, 66",
+      "aplica": "Faena o lugar con 10 a 25 personas y sin CPHS en esa faena",
+      "contenido": "Conservar resultados, fecha, vigencia de hasta dos años y constancias de participación y facilidades.",
+      "tipo": "Acta",
+      "codigo_anterior": "TOCAL-DS44-DEL-ACT-001"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-001",
+      "nombre": "Constitución, recursos y funciones del DPR",
+      "tema": "Gestión preventiva",
+      "item_fuf": "41, 42, 43",
+      "art_ds44": "50–52",
+      "aplica": "Entidades del art. 66 inc. 4 de Ley 16.744 con más de 100 personas",
+      "contenido": "Organigrama, nombramiento, medios, dotación y responsabilidades. Vincular evidencias de ejecución.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-DPR-DOC-001"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-002",
+      "nombre": "Respaldo de ejecución de funciones del DPR",
+      "tema": "Gestión preventiva",
+      "item_fuf": "43",
+      "art_ds44": "52, 72",
+      "aplica": "DPR exigible",
+      "contenido": "Vincular MIPER, asesorías, inspecciones, capacitación, vigilancia, investigaciones y seguimiento del programa.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-002"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-003",
+      "nombre": "Acreditación y registro sanitario del experto en prevención",
+      "tema": "Gestión preventiva",
+      "item_fuf": "41, 44",
+      "art_ds44": "50, 53–55",
+      "aplica": "DPR exigible",
+      "contenido": "Archivar título o acreditación y comprobante de inscripción en SEREMI según corresponda.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-DPR-EXT-003"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-004",
+      "nombre": "Determinación de categoría y dedicación mínima del experto",
+      "tema": "Gestión preventiva",
+      "item_fuf": "44, 45",
+      "art_ds44": "54, 55",
+      "aplica": "DPR exigible",
+      "contenido": "Conservar respaldo de dotación y cotización genérica, cálculo de dedicación y asignación del tiempo.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-DPR-DOC-004"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-005",
+      "nombre": "Registro de asistencia o registro semanal del experto",
+      "tema": "Gestión preventiva",
+      "item_fuf": "45",
+      "art_ds44": "55",
+      "aplica": "DPR exigible",
+      "contenido": "Según corresponda, control de asistencia o registro semanal fechado con actividades y tiempo destinado.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-005"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-006",
+      "nombre": "Registro de incidentes o sucesos peligrosos",
+      "tema": "Gestión preventiva",
+      "item_fuf": "46",
+      "art_ds44": "73, 74",
+      "aplica": "DPR exigible y ocurrencia de incidentes",
+      "contenido": "Lugar, fecha, hora, personas, descripción, causas y acciones. Restringir acceso a datos sensibles.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-006"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-007",
+      "nombre": "Registro de accidentes del trabajo, trayecto y enfermedades profesionales",
+      "tema": "Gestión preventiva",
+      "item_fuf": "46, 47",
+      "art_ds44": "73–75",
+      "aplica": "Con DPR exigible o sin obligación de DPR, conforme al artículo respectivo",
+      "contenido": "Mantener datos mínimos del artículo aplicable, con desagregación por sexo y acceso restringido.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-007"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-008",
+      "nombre": "Registro de personas trabajadoras en vigilancia de salud",
+      "tema": "Gestión preventiva",
+      "item_fuf": "46, 55",
+      "art_ds44": "67, 73, 74",
+      "aplica": "DPR exigible y personas en vigilancia de salud",
+      "contenido": "Nombre, función, tipo de vigilancia y fechas de exámenes. Acceso restringido y diferenciación por sexo.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-008"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-009",
+      "nombre": "Estadísticas de seguridad y salud",
+      "tema": "Gestión preventiva",
+      "item_fuf": "46, 47",
+      "art_ds44": "73–75",
+      "aplica": "General, según obligación de contar con DPR",
+      "contenido": "Con DPR, accidentabilidad, frecuencia mensual y gravedad semestral. Sin obligación de DPR, al menos accidentabilidad anual.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-009"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-010",
+      "nombre": "Registro de exposición desagregado por sexo",
+      "tema": "Gestión preventiva",
+      "item_fuf": "46, 54, 55",
+      "art_ds44": "67, 74",
+      "aplica": "DPR exigible con exposición a agentes o factores",
+      "contenido": "Vincular a MIPER y vigilancia. Mantener acceso controlado y evitar datos sensibles en el expediente compartido.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-010"
+    },
+    {
+      "codigo": "TOCAL-GES-DPR-011",
+      "nombre": "Solicitud y respaldo de capacitación en gestión de riesgos",
+      "tema": "Gestión preventiva",
+      "item_fuf": "48",
+      "art_ds44": "65",
+      "aplica": "Entidad empleadora de hasta 100 personas",
+      "contenido": "Conservar solicitud al organismo administrador y certificado del representante legal o de su designado. Adjuntar designación si existe.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-DPR-REG-011"
+    },
+    {
+      "codigo": "TOCAL-GES-RIN-001",
+      "nombre": "Reglamento interno de higiene y seguridad vigente",
+      "tema": "Gestión preventiva",
+      "item_fuf": "49, 52",
+      "art_ds44": "56–61",
+      "aplica": "General",
+      "contenido": "Puede integrarse al reglamento de orden, higiene y seguridad. Incluir preámbulo, disposiciones, obligaciones, prohibiciones y sanciones, con procedimientos del art. 58.",
+      "tipo": "Reglamento",
+      "codigo_anterior": "TOCAL-DS44-RIN-RGL-001"
+    },
+    {
+      "codigo": "TOCAL-GES-RIN-002",
+      "nombre": "Comprobante de ingreso del reglamento interno a la DT",
+      "tema": "Gestión preventiva",
+      "item_fuf": "49",
+      "art_ds44": "56, 57",
+      "aplica": "General",
+      "contenido": "Archivar constancia vinculada a la versión vigente.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-RIN-REG-002"
+    },
+    {
+      "codigo": "TOCAL-GES-RIN-003",
+      "nombre": "Constancia de entrega gratuita del reglamento interno",
+      "tema": "Gestión preventiva",
+      "item_fuf": "49",
+      "art_ds44": "56, 72",
+      "aplica": "General",
+      "contenido": "Conservar recepción por persona y versión.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-RIN-REG-003"
+    },
+    {
+      "codigo": "TOCAL-GES-RIN-004",
+      "nombre": "Respaldo de consulta, observaciones y revisión del reglamento",
+      "tema": "Gestión preventiva",
+      "item_fuf": "50, 51",
+      "art_ds44": "57",
+      "aplica": "General. Participantes según estructura y norma aplicable",
+      "contenido": "Acreditar comunicación con 30 días de anticipación, gestionar observaciones y revisar al menos anualmente con quienes corresponda.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-RIN-REG-004"
+    },
+    {
+      "codigo": "TOCAL-GES-RIN-005",
+      "nombre": "Protocolo de prevención del acoso y la violencia y procedimiento de investigación y sanción",
+      "tema": "Gestión preventiva",
+      "item_fuf": "3, 52",
+      "art_ds44": "7, 58 Nº 2 j)",
+      "aplica": "General, según marco laboral aplicable",
+      "contenido": "Puede incorporarse o referenciarse en el reglamento interno según corresponda. Vincular riesgos a la MIPER.",
+      "tipo": "Documento",
+      "codigo_anterior": "TOCAL-DS44-RIN-DOC-005"
+    },
+    {
+      "codigo": "TOCAL-SEG-MAP-001",
+      "nombre": "Mapa de riesgos",
+      "tema": "Seguridad",
+      "item_fuf": "53",
+      "art_ds44": "62, 63",
+      "aplica": "General, por lugar de trabajo",
+      "contenido": "Plano o esquema con símbolos de riesgos según MIPER. Actualizar al cambiar la matriz y mantener visible. Registrar participación del delegado cuando corresponda.",
+      "tipo": "Mapa",
+      "codigo_anterior": "TOCAL-DS44-MAP-MAP-001"
+    },
+    {
+      "codigo": "TOCAL-SEG-MAP-002",
+      "nombre": "Respaldo de publicación visible del mapa",
+      "tema": "Seguridad",
+      "item_fuf": "53",
+      "art_ds44": "62, 72",
+      "aplica": "General, por lugar de trabajo",
+      "contenido": "Evidencia sugerida, por ejemplo registro de inspección o fotografía fechada.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-MAP-REG-002"
+    },
+    {
+      "codigo": "TOCAL-SAL-VIG-001",
+      "nombre": "Expediente de vigilancia ambiental por agente",
+      "tema": "Salud ocupacional",
+      "item_fuf": "54",
+      "art_ds44": "67",
+      "aplica": "Exposición y evaluación que determinen vigilancia ambiental",
+      "contenido": "Conservar solicitud, respuesta del organismo administrador, programa, informes de evaluación o medición, controles y seguimiento según protocolo aplicable.",
+      "tipo": "Programa",
+      "codigo_anterior": "TOCAL-DS44-VIG-PRO-001"
+    },
+    {
+      "codigo": "TOCAL-SAL-VIG-002",
+      "nombre": "Expediente de vigilancia de la salud por agente",
+      "tema": "Salud ocupacional",
+      "item_fuf": "55",
+      "art_ds44": "67",
+      "aplica": "Personas expuestas que deban ingresar a vigilancia",
+      "contenido": "Conservar solicitud de incorporación y ejecución, respuesta y seguimiento. Limitar el acceso al respaldo nominal.",
+      "tipo": "Programa",
+      "codigo_anterior": "TOCAL-DS44-VIG-PRO-002"
+    },
+    {
+      "codigo": "TOCAL-SAL-VIG-003",
+      "nombre": "Registro de permisos y tiempo trabajado para exámenes",
+      "tema": "Salud ocupacional",
+      "item_fuf": "56",
+      "art_ds44": "68, 72",
+      "aplica": "Cuando existan citaciones a exámenes de control",
+      "contenido": "Conservar citación y autorización o evidencia equivalente. Registrar el tiempo como trabajado. Acceso restringido.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-VIG-REG-003"
+    },
+    {
+      "codigo": "TOCAL-SAL-MED-001",
+      "nombre": "Respaldo de traslado de puesto y mantención de remuneración",
+      "tema": "Salud ocupacional",
+      "item_fuf": "57",
+      "art_ds44": "69, 72",
+      "aplica": "Enfermedad profesional y traslado prescrito",
+      "contenido": "Conservar prescripción, cambio efectivo a puesto sin la exposición causante y verificación remuneracional. Acceso restringido.",
+      "tipo": "Registro",
+      "codigo_anterior": "TOCAL-DS44-MED-REG-001"
+    },
+    {
+      "codigo": "TOCAL-GES-MED-002",
+      "nombre": "Oficios, prescripciones e indicaciones de medidas de SST",
+      "tema": "Gestión preventiva",
+      "item_fuf": "58",
+      "art_ds44": "70",
+      "aplica": "Cuando se ordenen, prescriban o indiquen medidas",
+      "contenido": "Conservar documento de origen, fecha y plazo. Vincular al registro de acciones y verificación de cierre.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-MED-EXT-002"
+    },
+    {
+      "codigo": "TOCAL-GES-INV-001",
+      "nombre": "Informe de investigación de accidentes, incidentes y enfermedades",
+      "tema": "Gestión preventiva",
+      "item_fuf": "25, 38, 59",
+      "art_ds44": "47, 71",
+      "aplica": "Accidente, incidente peligroso, enfermedad profesional u otro supuesto del art. 71",
+      "contenido": "Aplicar metodología del organismo administrador, enfoque de género y participación. Registrar causas, medidas y seguimiento. Acceso restringido.",
+      "tipo": "Informe",
+      "codigo_anterior": "TOCAL-DS44-INV-INF-001"
+    },
+    {
+      "codigo": "TOCAL-GES-INV-002",
+      "nombre": "Metodología de investigación del organismo administrador",
+      "tema": "Gestión preventiva",
+      "item_fuf": "59",
+      "art_ds44": "71",
+      "aplica": "Cuando corresponda investigar",
+      "contenido": "Controlar la versión que se aplica y referenciarla en cada informe.",
+      "tipo": "Documento de origen externo",
+      "codigo_anterior": "TOCAL-DS44-INV-EXT-002"
+    },
+    {
+      "codigo": "TOCAL-GES-DOC-001",
+      "nombre": "Índice maestro y archivo de la actividad preventiva",
+      "tema": "Gestión preventiva",
+      "item_fuf": "60",
+      "art_ds44": "72",
+      "aplica": "General",
+      "contenido": "Este índice puede utilizarse para registrar ubicación, revisión, fecha y estado. Mantener respaldos fidedignos disponibles para fiscalización y organismo administrador.",
+      "tipo": "Matriz o índice",
+      "codigo_anterior": "TOCAL-DS44-DOC-MAT-001"
+    }
+  ],
+  "fuf": [
+    {
+      "item_fuf": "1",
+      "pagina": "1",
+      "bloque_fuf": "Sistema de gestión SST",
+      "criterio": "Componentes del sistema de gestión SST",
+      "art_citados": "22, 64",
+      "codigos": [
+        "TOCAL-GES-SGS-001",
+        "TOCAL-GES-SGS-002",
+        "TOCAL-GES-SGS-003",
+        "TOCAL-GES-SGS-004",
+        "TOCAL-GES-SGS-005",
+        "TOCAL-SEG-MIP-001",
+        "TOCAL-SEG-PTR-001",
+        "TOCAL-GES-COO-001"
+      ]
+    },
+    {
+      "item_fuf": "2",
+      "pagina": "1",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Cobertura de procesos, tareas y puestos en MIPER",
+      "art_citados": "7",
+      "codigos": [
+        "TOCAL-SEG-MIP-001"
+      ]
+    },
+    {
+      "item_fuf": "3",
+      "pagina": "1",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Factores de riesgo y enfoque de género",
+      "art_citados": "7",
+      "codigos": [
+        "TOCAL-SEG-MIP-001",
+        "TOCAL-GES-RIN-005"
+      ]
+    },
+    {
+      "item_fuf": "4",
+      "pagina": "1",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Disponibilidad y difusión de la MIPER",
+      "art_citados": "7",
+      "codigos": [
+        "TOCAL-SEG-MIP-001",
+        "TOCAL-SEG-MIP-002"
+      ]
+    },
+    {
+      "item_fuf": "5",
+      "pagina": "1",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Contenido y metodología de la MIPER",
+      "art_citados": "7",
+      "codigos": [
+        "TOCAL-SEG-MIP-001"
+      ]
+    },
+    {
+      "item_fuf": "6",
+      "pagina": "1–2",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Fecha, revisión anual y actualización por cambios o eventos",
+      "art_citados": "7, 64",
+      "codigos": [
+        "TOCAL-SEG-MIP-001",
+        "TOCAL-SEG-MIP-002"
+      ]
+    },
+    {
+      "item_fuf": "7",
+      "pagina": "2",
+      "bloque_fuf": "Identificación de peligros y evaluación de riesgos",
+      "criterio": "Autoevaluación del organismo administrador",
+      "art_citados": "64",
+      "codigos": [
+        "TOCAL-SEG-MIP-003"
+      ]
+    },
+    {
+      "item_fuf": "8",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Programa dentro de 30 días de la MIPER",
+      "art_citados": "8",
+      "codigos": [
+        "TOCAL-SEG-PTR-001"
+      ]
+    },
+    {
+      "item_fuf": "9",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Programa escrito y aprobado",
+      "art_citados": "8",
+      "codigos": [
+        "TOCAL-SEG-PTR-001"
+      ]
+    },
+    {
+      "item_fuf": "10",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Contenido y fechas del programa",
+      "art_citados": "8",
+      "codigos": [
+        "TOCAL-SEG-PTR-001"
+      ]
+    },
+    {
+      "item_fuf": "11",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Difusión del programa y remisión al CPHS",
+      "art_citados": "8",
+      "codigos": [
+        "TOCAL-SEG-PTR-001",
+        "TOCAL-SEG-PTR-002"
+      ]
+    },
+    {
+      "item_fuf": "12",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Información, procedimientos y capacitación de equipos",
+      "art_citados": "10",
+      "codigos": [
+        "TOCAL-SEG-PTR-003",
+        "TOCAL-SEG-PTR-004",
+        "TOCAL-SEG-PTR-005",
+        "TOCAL-SEG-PTR-006"
+      ]
+    },
+    {
+      "item_fuf": "13",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Prelación y protección colectiva",
+      "art_citados": "12",
+      "codigos": [
+        "TOCAL-SEG-MIP-001",
+        "TOCAL-SEG-PTR-005",
+        "TOCAL-SEG-PTR-007"
+      ]
+    },
+    {
+      "item_fuf": "14",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Entrega gratuita de EPP para riesgos residuales",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-008"
+      ]
+    },
+    {
+      "item_fuf": "15",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Adecuación del EPP al riesgo",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-007",
+        "TOCAL-SEG-PTR-008"
+      ]
+    },
+    {
+      "item_fuf": "16",
+      "pagina": "2",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Certificación o registro ISP del EPP",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-009"
+      ]
+    },
+    {
+      "item_fuf": "17",
+      "pagina": "3",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Procedimiento de uso, mantención y recambio de EPP",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-010"
+      ]
+    },
+    {
+      "item_fuf": "18",
+      "pagina": "3",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Capacitación sobre uso y mantención de EPP",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-011",
+        "TOCAL-SEG-PTR-012"
+      ]
+    },
+    {
+      "item_fuf": "19",
+      "pagina": "3",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Registro de capacitación en EPP",
+      "art_citados": "13",
+      "codigos": [
+        "TOCAL-SEG-PTR-012"
+      ]
+    },
+    {
+      "item_fuf": "20",
+      "pagina": "3",
+      "bloque_fuf": "Programa de trabajo preventivo",
+      "criterio": "Evaluación anual y mejora del programa",
+      "art_citados": "14, 52",
+      "codigos": [
+        "TOCAL-GES-SGS-005",
+        "TOCAL-SEG-PTR-001",
+        "TOCAL-SEG-PTR-013"
+      ]
+    },
+    {
+      "item_fuf": "21",
+      "pagina": "3",
+      "bloque_fuf": "Información y formación",
+      "criterio": "Información oportuna y previa de riesgos",
+      "art_citados": "15",
+      "codigos": [
+        "TOCAL-CAP-FOR-001",
+        "TOCAL-CAP-FOR-002"
+      ]
+    },
+    {
+      "item_fuf": "22",
+      "pagina": "3",
+      "bloque_fuf": "Información y formación",
+      "criterio": "Contenido mínimo de la información de riesgos",
+      "art_citados": "15, 19",
+      "codigos": [
+        "TOCAL-SEG-PTR-004",
+        "TOCAL-CAP-FOR-001",
+        "TOCAL-CAP-FOR-002",
+        "TOCAL-CAP-FOR-003",
+        "TOCAL-CAP-FOR-004",
+        "TOCAL-EME-EME-002"
+      ]
+    },
+    {
+      "item_fuf": "23",
+      "pagina": "3–4",
+      "bloque_fuf": "Información y formación",
+      "criterio": "Duración, periodicidad, enfoque y metodología de la capacitación",
+      "art_citados": "16",
+      "codigos": [
+        "TOCAL-SEG-PTR-001",
+        "TOCAL-CAP-FOR-005",
+        "TOCAL-CAP-FOR-006"
+      ]
+    },
+    {
+      "item_fuf": "24",
+      "pagina": "4",
+      "bloque_fuf": "Información y formación",
+      "criterio": "Temario mínimo de capacitación preventiva",
+      "art_citados": "16",
+      "codigos": [
+        "TOCAL-CAP-FOR-005",
+        "TOCAL-CAP-FOR-006",
+        "TOCAL-EME-EME-002"
+      ]
+    },
+    {
+      "item_fuf": "25",
+      "pagina": "4",
+      "bloque_fuf": "Consulta y participación",
+      "criterio": "Consulta y participación",
+      "art_citados": "17, 37, 71",
+      "codigos": [
+        "TOCAL-GES-PAR-001",
+        "TOCAL-GES-INV-001"
+      ]
+    },
+    {
+      "item_fuf": "26",
+      "pagina": "4",
+      "bloque_fuf": "Riesgo grave y emergencias",
+      "criterio": "Respuesta ante riesgo grave e inminente",
+      "art_citados": "18",
+      "codigos": [
+        "TOCAL-EME-EME-001"
+      ]
+    },
+    {
+      "item_fuf": "27",
+      "pagina": "4",
+      "bloque_fuf": "Riesgo grave y emergencias",
+      "criterio": "Plan de emergencias, catástrofes y desastres",
+      "art_citados": "19",
+      "codigos": [
+        "TOCAL-EME-EME-001",
+        "TOCAL-EME-EME-002"
+      ]
+    },
+    {
+      "item_fuf": "28",
+      "pagina": "5",
+      "bloque_fuf": "Riesgo grave y emergencias",
+      "criterio": "Ensayo anual del plan",
+      "art_citados": "19",
+      "codigos": [
+        "TOCAL-EME-EME-003"
+      ]
+    },
+    {
+      "item_fuf": "29",
+      "pagina": "5",
+      "bloque_fuf": "Coordinación y cooperación",
+      "criterio": "Coordinación entre empleadores e independientes",
+      "art_citados": "20",
+      "codigos": [
+        "TOCAL-GES-COO-001"
+      ]
+    },
+    {
+      "item_fuf": "30",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Constitución del CPHS",
+      "art_citados": "23",
+      "codigos": [
+        "TOCAL-GES-CPH-001",
+        "TOCAL-GES-CPH-002",
+        "TOCAL-GES-CPH-003"
+      ]
+    },
+    {
+      "item_fuf": "31",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Curso de orientación del CPHS",
+      "art_citados": "32",
+      "codigos": [
+        "TOCAL-GES-CPH-005"
+      ]
+    },
+    {
+      "item_fuf": "32",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Registro del acta en la DT",
+      "art_citados": "36",
+      "codigos": [
+        "TOCAL-GES-CPH-003",
+        "TOCAL-GES-CPH-004"
+      ]
+    },
+    {
+      "item_fuf": "33",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Facilidades de funcionamiento del CPHS",
+      "art_citados": "37",
+      "codigos": [
+        "TOCAL-SEG-PTR-002",
+        "TOCAL-GES-PAR-001",
+        "TOCAL-GES-CPH-006"
+      ]
+    },
+    {
+      "item_fuf": "34",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Reuniones ordinarias y extraordinarias del CPHS",
+      "art_citados": "39",
+      "codigos": [
+        "TOCAL-GES-CPH-007"
+      ]
+    },
+    {
+      "item_fuf": "35",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Actas, acuerdos y plazos del CPHS",
+      "art_citados": "39, 42",
+      "codigos": [
+        "TOCAL-GES-CPH-007"
+      ]
+    },
+    {
+      "item_fuf": "36",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Comunicación escrita de acuerdos",
+      "art_citados": "42",
+      "codigos": [
+        "TOCAL-GES-CPH-008"
+      ]
+    },
+    {
+      "item_fuf": "37",
+      "pagina": "5",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Entrega o acceso a documentación del CPHS",
+      "art_citados": "46",
+      "codigos": [
+        "TOCAL-GES-CPH-006"
+      ]
+    },
+    {
+      "item_fuf": "38",
+      "pagina": "5–6",
+      "bloque_fuf": "Comité Paritario",
+      "criterio": "Funciones mínimas del CPHS",
+      "art_citados": "47",
+      "codigos": [
+        "TOCAL-GES-PAR-001",
+        "TOCAL-EME-EME-001",
+        "TOCAL-GES-CPH-008",
+        "TOCAL-GES-CPH-009",
+        "TOCAL-GES-INV-001"
+      ]
+    },
+    {
+      "item_fuf": "39",
+      "pagina": "6",
+      "bloque_fuf": "Delegado de SST",
+      "criterio": "Delegado SST y participación",
+      "art_citados": "66, 64, 37",
+      "codigos": [
+        "TOCAL-GES-PAR-001",
+        "TOCAL-GES-DEL-001"
+      ]
+    },
+    {
+      "item_fuf": "40",
+      "pagina": "6",
+      "bloque_fuf": "Delegado de SST",
+      "criterio": "Elección del delegado mediante asamblea y acta",
+      "art_citados": "66",
+      "codigos": [
+        "TOCAL-GES-DEL-001"
+      ]
+    },
+    {
+      "item_fuf": "41",
+      "pagina": "6",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Departamento de Prevención y experto registrado",
+      "art_citados": "50, 55",
+      "codigos": [
+        "TOCAL-GES-DPR-001",
+        "TOCAL-GES-DPR-003"
+      ]
+    },
+    {
+      "item_fuf": "42",
+      "pagina": "6",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Recursos y personal del Departamento",
+      "art_citados": "51",
+      "codigos": [
+        "TOCAL-GES-DPR-001"
+      ]
+    },
+    {
+      "item_fuf": "43",
+      "pagina": "6",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Funciones del Departamento",
+      "art_citados": "52",
+      "codigos": [
+        "TOCAL-GES-DPR-001",
+        "TOCAL-GES-DPR-002"
+      ]
+    },
+    {
+      "item_fuf": "44",
+      "pagina": "6",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Categoría y tiempo mínimo del experto",
+      "art_citados": "54, 55",
+      "codigos": [
+        "TOCAL-GES-DPR-003",
+        "TOCAL-GES-DPR-004"
+      ]
+    },
+    {
+      "item_fuf": "45",
+      "pagina": "6",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Asistencia o registro semanal del experto",
+      "art_citados": "55",
+      "codigos": [
+        "TOCAL-GES-DPR-004",
+        "TOCAL-GES-DPR-005"
+      ]
+    },
+    {
+      "item_fuf": "46",
+      "pagina": "6–7",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Registros e indicadores con Departamento",
+      "art_citados": "73, 74",
+      "codigos": [
+        "TOCAL-GES-DPR-006",
+        "TOCAL-GES-DPR-007",
+        "TOCAL-GES-DPR-008",
+        "TOCAL-GES-DPR-009",
+        "TOCAL-GES-DPR-010"
+      ]
+    },
+    {
+      "item_fuf": "47",
+      "pagina": "7",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Registros e indicadores sin obligación de Departamento",
+      "art_citados": "75",
+      "codigos": [
+        "TOCAL-GES-DPR-007",
+        "TOCAL-GES-DPR-009"
+      ]
+    },
+    {
+      "item_fuf": "48",
+      "pagina": "7",
+      "bloque_fuf": "Departamentos y organización preventiva",
+      "criterio": "Capacitación en gestión del riesgo hasta 100 personas",
+      "art_citados": "65",
+      "codigos": [
+        "TOCAL-GES-DPR-011"
+      ]
+    },
+    {
+      "item_fuf": "49",
+      "pagina": "7",
+      "bloque_fuf": "Reglamentos internos",
+      "criterio": "Reglamento interno vigente, entregado e ingresado",
+      "art_citados": "56, 57",
+      "codigos": [
+        "TOCAL-GES-RIN-001",
+        "TOCAL-GES-RIN-002",
+        "TOCAL-GES-RIN-003"
+      ]
+    },
+    {
+      "item_fuf": "50",
+      "pagina": "7",
+      "bloque_fuf": "Reglamentos internos",
+      "criterio": "Consulta previa sobre reglamento interno",
+      "art_citados": "57",
+      "codigos": [
+        "TOCAL-GES-RIN-004"
+      ]
+    },
+    {
+      "item_fuf": "51",
+      "pagina": "7",
+      "bloque_fuf": "Reglamentos internos",
+      "criterio": "Revisión anual participativa del reglamento",
+      "art_citados": "57",
+      "codigos": [
+        "TOCAL-GES-RIN-004"
+      ]
+    },
+    {
+      "item_fuf": "52",
+      "pagina": "7",
+      "bloque_fuf": "Reglamentos internos",
+      "criterio": "Contenido del reglamento interno",
+      "art_citados": "58",
+      "codigos": [
+        "TOCAL-SEG-PTR-010",
+        "TOCAL-CAP-FOR-004",
+        "TOCAL-EME-EME-002",
+        "TOCAL-GES-RIN-001",
+        "TOCAL-GES-RIN-005"
+      ]
+    },
+    {
+      "item_fuf": "53",
+      "pagina": "7",
+      "bloque_fuf": "Mapas de riesgos",
+      "criterio": "Mapas de riesgos visibles y actualizados",
+      "art_citados": "62",
+      "codigos": [
+        "TOCAL-SEG-MAP-001",
+        "TOCAL-SEG-MAP-002"
+      ]
+    },
+    {
+      "item_fuf": "54",
+      "pagina": "8",
+      "bloque_fuf": "Vigilancia ambiental y de salud",
+      "criterio": "Vigilancia ambiental",
+      "art_citados": "67",
+      "codigos": [
+        "TOCAL-GES-DPR-010",
+        "TOCAL-SAL-VIG-001"
+      ]
+    },
+    {
+      "item_fuf": "55",
+      "pagina": "8",
+      "bloque_fuf": "Vigilancia ambiental y de salud",
+      "criterio": "Vigilancia de la salud",
+      "art_citados": "67",
+      "codigos": [
+        "TOCAL-GES-DPR-008",
+        "TOCAL-GES-DPR-010",
+        "TOCAL-SAL-VIG-002"
+      ]
+    },
+    {
+      "item_fuf": "56",
+      "pagina": "8",
+      "bloque_fuf": "Vigilancia ambiental y de salud",
+      "criterio": "Autorización y tiempo trabajado por exámenes",
+      "art_citados": "68",
+      "codigos": [
+        "TOCAL-SAL-VIG-003"
+      ]
+    },
+    {
+      "item_fuf": "57",
+      "pagina": "8",
+      "bloque_fuf": "Traslado y medidas",
+      "criterio": "Traslado sin exposición ni detrimento de remuneración",
+      "art_citados": "69",
+      "codigos": [
+        "TOCAL-SAL-MED-001"
+      ]
+    },
+    {
+      "item_fuf": "58",
+      "pagina": "8",
+      "bloque_fuf": "Traslado y medidas",
+      "criterio": "Implementación de medidas indicadas, ordenadas o prescritas",
+      "art_citados": "70",
+      "codigos": [
+        "TOCAL-GES-SGS-005",
+        "TOCAL-GES-CPH-009",
+        "TOCAL-GES-MED-002"
+      ]
+    },
+    {
+      "item_fuf": "59",
+      "pagina": "8",
+      "bloque_fuf": "Investigación de siniestros",
+      "criterio": "Investigación con enfoque de género",
+      "art_citados": "71",
+      "codigos": [
+        "TOCAL-GES-SGS-005",
+        "TOCAL-GES-PAR-001",
+        "TOCAL-GES-CPH-009",
+        "TOCAL-GES-INV-001",
+        "TOCAL-GES-INV-002"
+      ]
+    },
+    {
+      "item_fuf": "60",
+      "pagina": "9",
+      "bloque_fuf": "Registro de la actividad preventiva",
+      "criterio": "Registro y disponibilidad de la actividad preventiva",
+      "art_citados": "72",
+      "codigos": [
+        "TOCAL-GES-DOC-001"
+      ]
+    }
+  ]
+}

@@ -6,6 +6,7 @@ from django.core.validators import validate_email
 from django.db import transaction
 from django.http import JsonResponse
 from .models import Empresa, MembresiaEmpresa
+from .permissions import has_permission
 from .views_assignments import route, payload, can_admin, audit
 
 @route(['POST'])
@@ -33,7 +34,15 @@ def member_create(request, empresa_id):
     validate_password(password)
     with transaction.atomic():
         empresa = Empresa.objects.select_for_update().filter(pk=empresa_id, activa=True).first()
-        if not empresa or not can_admin(request.user, empresa):
+        allowed_admin = (
+            empresa and (
+                can_admin(request.user, empresa)
+                or has_permission(user=request.user, empresa_id=empresa.pk, permission='usuarios.administrar')
+                or has_permission(user=request.user, empresa_id=empresa.pk, permission='roles.administrar')
+                or has_permission(user=request.user, empresa_id=empresa.pk, permission='empleados.crear')
+            )
+        )
+        if not allowed_admin:
             return JsonResponse({'error': 'Sin acceso'}, status=403)
         if User.objects.filter(email__iexact=email).exists():
             return JsonResponse({'error': 'El correo ya corresponde a una cuenta. Usa Agregar miembro.'}, status=409)

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.db.models import Max
@@ -19,18 +20,21 @@ from django.views.decorators.http import require_http_methods
 from apps.authorization.models import Empresa, EmpresaObra, RegistroAuditoria
 from apps.authorization.permissions import authorized_obra_ids
 from intranet import private_storage
-from intranet.models import AsignacionTrabajadorObra, Cargo, Trabajador
+from intranet.models import AsignacionTrabajadorObra, Cargo, Obra, Trabajador
 from .models import (
+    AnexoContrato,
     ArchivoDocumentoEmpresa,
     ArchivoDocumentoEquipo,
     AsignacionEquipoObra,
     CapacitacionTrabajador,
     CategoriaEPP,
+    ContratoTrabajo,
     DocumentoEmpresa,
     DocumentoEquipo,
     DocumentoTrabajador,
     EntregaEPP,
     Equipo,
+    FiniquitoTrabajador,
     RequisitoCapacitacion,
     RevisionDocumentoEmpresa,
     RevisionDocumentoEquipo,
@@ -44,6 +48,15 @@ from .services import (
     calcular_habilitacion_preventiva,
     calcular_vencimiento_info,
     estado_documento_efectivo,
+)
+from .labor_lifecycle import (
+    evaluar_riesgo_art159_trabajador,
+    obtener_vencimientos_semanales_empresa,
+    calcular_kpis_laborales,
+    verificar_acreditacion_mandante,
+    sumar_dias_habiles,
+    dias_habiles_entre,
+    parse_date_safe,
 )
 from .storage import build_private_file_response
 from .views import (
@@ -1163,6 +1176,11 @@ def dashboard_cumplimiento(request, empresa_id):
         return _response_error('Sin acceso a la obra solicitada.', 403)
     cargo_id = request.GET.get('cargo_id') or None
     estado_filtro = request.GET.get('estado') or None
+    cache_key = f"dash_cump:{empresa_id}:{getattr(request.user, 'id', 'anon')}:{obra_id or 'all'}:{cargo_id or 'all'}:{estado_filtro or 'all'}"
+    cached_data = cache.get(cache_key)
+    if cached_data is not None:
+        return JsonResponse(cached_data)
+
     data = calcular_dashboard_cumplimiento(
         empresa_id,
         obra_id=obra_id,
@@ -1170,6 +1188,7 @@ def dashboard_cumplimiento(request, empresa_id):
         estado_filtro=estado_filtro,
         authorized_obras=scope,
     )
+    cache.set(cache_key, data, 45)
     return JsonResponse(data)
 
 
@@ -1708,6 +1727,17 @@ def dossier_fiscalizacion_fuf_ds44(request, empresa_id):
     epp_total = EntregaEPP.objects.filter(empresa_id=empresa_id, firmado_recepcion=True).count()
     cap_total = CapacitacionTrabajador.objects.filter(empresa_id=empresa_id, estado='vigente').count()
 
+    # Carga de catálogo oficial DS 44 TOCAL (68 documentos / 60 puntos FUF)
+    catalogo_ds44 = []
+    try:
+        import os, json
+        cat_path = os.path.join(os.path.dirname(__file__), 'catalogo_ds44_oficial.json')
+        if os.path.exists(cat_path):
+            with open(cat_path, 'r', encoding='utf-8') as f:
+                catalogo_ds44 = json.load(f).get('documentos', [])
+    except Exception:
+        catalogo_ds44 = []
+
     capitulos = [
         {
             'codigo': 'FUF-01',
@@ -1781,6 +1811,7 @@ def dossier_fiscalizacion_fuf_ds44(request, empresa_id):
         'fecha_emision': dash['fecha_corte'],
         'kpis': kpis,
         'capitulos_fuf_ds44': capitulos,
+        'catalogo_ds44_oficial': catalogo_ds44,
     })
 
 
@@ -2153,9 +2184,9 @@ def _calcular_simulacion_finiquito(params: dict) -> dict:
 
 @require_http_methods(['GET', 'POST'])
 def ciclo_laboral_trabajador(request, empresa_id, trabajador_id):
-    """Bloque 1: Gestión de Contrato de Trabajo, Anexos (Alerta Art. 159 N°4), Descriptor de Cargo (2.2) y Finiquito."""
+    """Gestion integral de Contrato de Trabajo, Anexos (Alerta Art. 159 N 4), Descriptor 2.2 y Finiquitos."""
     if _unauthenticated(request):
-        return _response_error('Autenticación requerida.', 401)
+        return _response_error('Autenticacion requerida.', 401)
     if not (
         _authorized_any_obra(request, empresa_id, 'empleados.ver')
         or _authorized_any_obra(request, empresa_id, 'documentos.ver')
@@ -2174,203 +2205,482 @@ def ciclo_laboral_trabajador(request, empresa_id, trabajador_id):
     )
     cargo_nombre = asig.cargo.nombre if asig and asig.cargo else 'Maestro Primera Obras Civiles'
     obra_nombre = asig.obra.nombre if asig and asig.obra else 'EDS Aramco Angol'
-    fecha_ingreso_default = (asig.fecha_inicio.isoformat() if asig and asig.fecha_inicio else '2026-05-04')
+    fecha_ingreso_default = asig.fecha_inicio if asig and asig.fecha_inicio else (timezone.localdate() - timedelta(days=120))
 
-    latest_contract_log = (
-        RegistroAuditoria.objects.filter(
+    # Identificar contrato seleccionado o mas reciente
+    post_data = _payload(request) if (request.method == 'POST' and request.body) else {}
+    contrato_id_req = request.GET.get('contrato_id') or post_data.get('contrato_id')
+    contrato_obj = None
+    if contrato_id_req:
+        contrato_obj = ContratoTrabajo.objects.filter(empresa_id=empresa_id, trabajador=trabajador, pk=contrato_id_req).first()
+    if not contrato_obj:
+        contrato_obj = (
+            ContratoTrabajo.objects.filter(empresa_id=empresa_id, trabajador=trabajador)
+            .order_by('-fecha_ingreso', '-creado_en')
+            .first()
+        )
+
+    if not contrato_obj:
+        # Recuperar posible historico desde RegistroAuditoria
+        latest_contract_log = (
+            RegistroAuditoria.objects.filter(
+                empresa_id=empresa_id,
+                accion='rrhh.ciclo_laboral.guardar',
+                entidad_id=str(trabajador.pk),
+            )
+            .order_by('-creado_en')
+            .first()
+        )
+        saved = latest_contract_log.detalle if (latest_contract_log and isinstance(latest_contract_log.detalle, dict)) else {}
+
+        f_ingreso = parse_date_safe(saved.get('fecha_ingreso')) or fecha_ingreso_default
+        f_venc = parse_date_safe(saved.get('fecha_vencimiento_contrato')) or (f_ingreso + timedelta(days=90))
+        t_contrato = saved.get('tipo_contrato') or 'por_obra'
+
+        contrato_obj = ContratoTrabajo.objects.create(
             empresa_id=empresa_id,
-            accion='rrhh.ciclo_laboral.guardar',
-            entidad_id=str(trabajador.pk),
+            trabajador=trabajador,
+            obra=asig.obra if asig else None,
+            cargo=asig.cargo if asig else None,
+            cargo_nombre=saved.get('cargo_nombre') or cargo_nombre,
+            obra_nombre=saved.get('obra_nombre') or obra_nombre,
+            tipo_contrato=t_contrato,
+            tipo_contrato_original=saved.get('tipo_contrato_original') or t_contrato,
+            fecha_ingreso=f_ingreso,
+            fecha_vencimiento=f_venc,
+            sueldo_base_clp=int(float(saved.get('sueldo_base_clp') or 780000)),
+            gratificacion_mensual_clp=int(float(saved.get('gratificacion_mensual_clp') or 195000)),
+            colacion_clp=int(float(saved.get('colacion_clp') or 65000)),
+            movilizacion_clp=int(float(saved.get('movilizacion_clp') or 65000)),
+            sueldo_liquido_pactado_clp=int(float(saved.get('sueldo_liquido_pactado_clp') or 895000)),
+            jornada=saved.get('jornada') or '44 horas semanales',
+            afp=saved.get('afp') or 'AFP Modelo',
+            salud=saved.get('salud') or 'FONASA',
+            estado_civil=saved.get('estado_civil') or 'Soltero(a)',
+            nacionalidad=saved.get('nacionalidad') or 'Chilena',
+            fecha_nacimiento=parse_date_safe(saved.get('fecha_nacimiento')),
+            correo_electronico_dt=saved.get('correo_electronico_dt') or '',
+            domicilio=saved.get('domicilio') or 'Region del Maule / La Araucania, Chile',
+            codigo_hito_obra=saved.get('codigo_hito_obra') or 'T.OBRA (Termino de Obra)',
+            emergencia_nombre=saved.get('emergencia_nombre') or 'Contacto Familiar Registrado',
+            emergencia_parentesco=saved.get('emergencia_parentesco') or 'Conyuge',
+            emergencia_telefono=saved.get('emergencia_telefono') or '+56 9 8421 0000',
+            banco=saved.get('banco') or 'BancoEstado',
+            tipo_cuenta=saved.get('tipo_cuenta') or 'CuentaRUT / Vista',
+            numero_cuenta=saved.get('numero_cuenta') or (trabajador.rut.split('-')[0].replace('.', '') if trabajador.rut else '12345678'),
+            talla_calzado=saved.get('talla_calzado') or '42',
+            talla_camisa_geologo=saved.get('talla_camisa_geologo') or 'L',
+            talla_pantalon=saved.get('talla_pantalon') or '46',
+            talla_guantes=saved.get('talla_guantes') or 'L (9)',
+            creditos_caja_compensacion=saved.get('creditos_caja_compensacion') or 'NO',
+            paz_y_salvo_bodega=saved.get('paz_y_salvo_bodega', True),
+            elegible_recontratacion=saved.get('elegible_recontratacion', True),
+            creado_por=request.user,
         )
-        .order_by('-creado_en')
-        .first()
-    )
-    saved = latest_contract_log.detalle if (latest_contract_log and isinstance(latest_contract_log.detalle, dict)) else {}
 
-    tipo_contrato = saved.get('tipo_contrato') or 'por_obra'
-    anexos = saved.get('anexos') if isinstance(saved.get('anexos'), list) else [
-        {
-            'numero': 1,
-            'fecha': fecha_ingreso_default,
-            'tipo': 'Anexo Descriptor de Cargo (Ítem 2.2) y Asignación de Faena',
-            'vencimiento': saved.get('fecha_vencimiento_contrato') or '2026-12-31',
-        }
-    ]
-    anexos_count = len(anexos)
-    # Regla legal chilena Art. 159 N° 4: La segunda renovación de un contrato a plazo fijo lo transforma en indefinido
-    alerta_indefinido = (tipo_contrato == 'plazo_fijo' and anexos_count >= 2)
-    if alerta_indefinido:
-        alerta_legal_texto = (
-            'ALERTA LEGAL ART. 159 N° 4 CÓDIGO DEL TRABAJO: Este contrato a Plazo Fijo registra 2 o más prórrogas ('
-            f'{anexos_count} anexos). Por ministerio de la ley se ha transformado automáticamente en CONTRATO INDEFINIDO.'
-        )
-    elif tipo_contrato == 'plazo_fijo' and anexos_count == 1:
-        alerta_legal_texto = (
-            'Atención Art. 159 N° 4: El trabajador cuenta con 1 prórroga a Plazo Fijo. Una segunda renovación lo transformará legalmente en Indefinido.'
-        )
-    else:
-        alerta_legal_texto = 'Vigencia contractual conforme al Código del Trabajo y estándar de auditoría MPS.'
+        anexos_seed = saved.get('anexos') if isinstance(saved.get('anexos'), list) else []
+        for ax in anexos_seed:
+            AnexoContrato.objects.create(
+                contrato=contrato_obj,
+                numero=int(ax.get('numero') or 1),
+                tipo_anexo=ax.get('tipo') or 'prorroga',
+                glosa=ax.get('tipo') or 'Prorroga Contractual',
+                fecha_anexo=parse_date_safe(ax.get('fecha')) or f_ingreso,
+                nuevo_vencimiento=parse_date_safe(ax.get('vencimiento')),
+                firmado=True,
+            )
 
-    contrato = {
-        'tipo_contrato': 'indefinido' if alerta_indefinido else tipo_contrato,
-        'tipo_contrato_original': tipo_contrato,
-        'cargo_nombre': saved.get('cargo_nombre') or cargo_nombre,
-        'obra_nombre': saved.get('obra_nombre') or obra_nombre,
-        'fecha_ingreso': saved.get('fecha_ingreso') or fecha_ingreso_default,
-        'fecha_vencimiento_contrato': saved.get('fecha_vencimiento_contrato') or '2026-12-31',
-        'sueldo_base_clp': int(float(saved.get('sueldo_base_clp') or 780000)),
-        'gratificacion_mensual_clp': int(float(saved.get('gratificacion_mensual_clp') or 195000)),
-        'colacion_clp': int(float(saved.get('colacion_clp') or 65000)),
-        'movilizacion_clp': int(float(saved.get('movilizacion_clp') or 65000)),
-        'sueldo_liquido_pactado_clp': int(float(saved.get('sueldo_liquido_pactado_clp') or 895000)),
-        'creditos_caja_compensacion': saved.get('creditos_caja_compensacion') or 'NO',
-        'paz_y_salvo_bodega': saved.get('paz_y_salvo_bodega', True),
-        'regla_cierre_dia_25': 'Los ingresos o haberes posteriores a la fecha de cierre, día 25 de cada mes, serán pagados en el sueldo del mes siguiente (Ficha Tocal.xls).',
-        'horario_lunes_jueves': 'Lunes a Jueves: De 08:00 Hrs. a 13:00 Hrs. y de 14:00 Hrs. a 18:00 Hrs.',
-        'horario_viernes': 'Viernes: De 08:00 Hrs. a 14:00 Hrs.',
-        'recargo_horas_extra': 'Recargo legal del cincuenta por ciento (50%), canceladas conjuntamente con el sueldo (Cláusula 4ª CONTRATO DE TRABAJO.doc).',
-        'jornada': saved.get('jornada') or '44 horas semanales (Lunes a Jueves 08:00–13:00 / 14:00–18:00 y Viernes 08:00–14:00)',
-        'afp': saved.get('afp') or 'AFP Modelo',
-        'salud': saved.get('salud') or 'FONASA',
-        'estado_civil': saved.get('estado_civil') or 'Soltero(a)',
-        'nacionalidad': saved.get('nacionalidad') or 'Chilena',
-        'fecha_nacimiento': saved.get('fecha_nacimiento') or '1988-09-02',
-        'correo_electronico_dt': saved.get('correo_electronico_dt') or f"{trabajador.nombres.split()[0].lower()}.{trabajador.apellido_paterno.lower()}@trabajador-tocal.cl",
-        'domicilio': saved.get('domicilio') or 'Región del Maule / La Araucanía, Chile',
-        'empleador_razon_social': 'CONSTRUCTORA TOCAL LTDA.',
-        'empleador_rut': '76.022.955-5',
-        'empleador_representante_legal': 'Don JULIO ROBERT MATURANA',
-        'empleador_representante_rut': '10.210.758-6',
-        'empleador_domicilio_legal': 'Fundo La Granja, Lote 10, Oficina B, Linares',
-        'empleador_correo_legal': 'constructora@tocal.cl',
-        # Ficha Tocal.xls y PLANILLA PERSONAL OBRA EDS ANGOL.xlsx
-        'codigo_hito_obra': saved.get('codigo_hito_obra') or 'T.OBRA (Término de Obra)',
-        'emergencia_nombre': saved.get('emergencia_nombre') or 'Contacto Familiar Registrado',
-        'emergencia_parentesco': saved.get('emergencia_parentesco') or 'Cónyuge / Madre / Padre',
-        'emergencia_telefono': saved.get('emergencia_telefono') or '+56 9 8421 0000',
-        'banco': saved.get('banco') or 'BancoEstado',
-        'tipo_cuenta': saved.get('tipo_cuenta') or 'CuentaRUT / Vista',
-        'numero_cuenta': saved.get('numero_cuenta') or (trabajador.rut.split('-')[0].replace('.', '') if trabajador.rut else '12345678'),
-        'talla_calzado': saved.get('talla_calzado') or '42',
-        'talla_camisa_geologo': saved.get('talla_camisa_geologo') or 'L',
-        'talla_pantalon': saved.get('talla_pantalon') or '46',
-        'talla_guantes': saved.get('talla_guantes') or 'L (9)',
-        'elegible_recontratacion': saved.get('elegible_recontratacion', True),
-        'anexos': anexos,
-        'anexos_count': anexos_count,
-        'alerta_indefinido': alerta_indefinido,
-        'alerta_legal_texto': alerta_legal_texto,
-    }
+    # Evaluar riesgo Art. 159 N 4
+    eval_riesgo = evaluar_riesgo_art159_trabajador(trabajador, empresa_id)
 
+    # Manejo de POST (creacion, actualizacion, anexo, finiquito, pago)
     if request.method == 'POST':
         if not (
             _authorized_any_obra(request, empresa_id, 'empleados.editar')
             or _authorized_any_obra(request, empresa_id, 'documentos.crear')
         ):
             return _response_error('Sin permiso para modificar contratos o finiquitos.', 403)
-        data = _payload(request)
+        data = post_data
         operacion = str(data.get('operacion') or 'actualizar_contrato')
 
-        if operacion == 'agregar_anexo':
-            nuevo_anexo = {
-                'numero': len(anexos) + 1,
-                'fecha': str(data.get('fecha_anexo') or timezone.localdate().isoformat())[:10],
-                'tipo': str(data.get('glosa_anexo') or f'Prórroga de Contrato N° {len(anexos) + 1}')[:180],
-                'vencimiento': str(data.get('nuevo_vencimiento') or contrato['fecha_vencimiento_contrato'])[:10],
-            }
-            anexos.append(nuevo_anexo)
-            contrato['anexos'] = anexos
-            contrato['fecha_vencimiento_contrato'] = nuevo_anexo['vencimiento']
-            if contrato['tipo_contrato_original'] == 'plazo_fijo' and len(anexos) >= 2:
-                contrato['tipo_contrato'] = 'indefinido'
-                contrato['alerta_indefinido'] = True
+        if operacion == 'crear_contrato':
+            cargo_id = data.get('cargo_id')
+            obra_id = data.get('obra_id')
+            cargo_obj = Cargo.objects.filter(pk=cargo_id, empresa_id=empresa_id).first() if cargo_id else None
+            obra_obj = Obra.objects.filter(pk=obra_id).first() if obra_id else None
+
+            c_nombre = (str(data.get('cargo_nombre') or (cargo_obj.nombre if cargo_obj else ''))).strip() or 'Maestro Primera Obras Civiles'
+            o_nombre = (str(data.get('obra_nombre') or (obra_obj.nombre if obra_obj else ''))).strip() or 'EDS Aramco Angol'
+
+            t_contrato = str(data.get('tipo_contrato') or 'por_obra').strip()
+            f_ingreso = parse_date_safe(data.get('fecha_ingreso')) or timezone.localdate()
+            f_venc = parse_date_safe(data.get('fecha_vencimiento_contrato'))
+            if not f_venc and t_contrato in ('por_obra', 'plazo_fijo'):
+                f_venc = f_ingreso + timedelta(days=90)
+            elif t_contrato == 'indefinido':
+                f_venc = None
+
+            s_base = int(float(data.get('sueldo_base_clp') or (contrato_obj.sueldo_base_clp if contrato_obj else 780000)))
+            gratif = int(float(data.get('gratificacion_mensual_clp') or (contrato_obj.gratificacion_mensual_clp if contrato_obj else 195000)))
+            colac = int(float(data.get('colacion_clp') or (contrato_obj.colacion_clp if contrato_obj else 65000)))
+            movil = int(float(data.get('movilizacion_clp') or (contrato_obj.movilizacion_clp if contrato_obj else 65000)))
+            s_liq = int(float(data.get('sueldo_liquido_pactado_clp') or (s_base + gratif + colac + movil - 145000)))
+
+            contrato_obj = ContratoTrabajo.objects.create(
+                empresa_id=empresa_id,
+                trabajador=trabajador,
+                obra=obra_obj or (contrato_obj.obra if contrato_obj else None),
+                cargo=cargo_obj or (contrato_obj.cargo if contrato_obj else None),
+                cargo_nombre=c_nombre,
+                obra_nombre=o_nombre,
+                tipo_contrato=t_contrato,
+                tipo_contrato_original=t_contrato,
+                fecha_ingreso=f_ingreso,
+                fecha_vencimiento=f_venc,
+                sueldo_base_clp=s_base,
+                gratificacion_mensual_clp=gratif,
+                colacion_clp=colac,
+                movilizacion_clp=movil,
+                sueldo_liquido_pactado_clp=s_liq,
+                jornada=str(data.get('jornada') or (contrato_obj.jornada if contrato_obj else '44 horas semanales')),
+                afp=str(data.get('afp') or (contrato_obj.afp if contrato_obj else 'AFP Modelo')),
+                salud=str(data.get('salud') or (contrato_obj.salud if contrato_obj else 'FONASA')),
+                estado_civil=str(data.get('estado_civil') or (contrato_obj.estado_civil if contrato_obj else 'Soltero(a)')),
+                nacionalidad=str(data.get('nacionalidad') or (contrato_obj.nacionalidad if contrato_obj else 'Chilena')),
+                fecha_nacimiento=parse_date_safe(data.get('fecha_nacimiento')) or (contrato_obj.fecha_nacimiento if contrato_obj else None),
+                correo_electronico_dt=str(data.get('correo_electronico_dt') or (contrato_obj.correo_electronico_dt if contrato_obj else '')),
+                domicilio=str(data.get('domicilio') or (contrato_obj.domicilio if contrato_obj else 'Region del Maule / La Araucania, Chile')),
+                codigo_hito_obra=str(data.get('codigo_hito_obra') or (contrato_obj.codigo_hito_obra if contrato_obj else 'T.OBRA (Termino de Obra)')),
+                emergencia_nombre=str(data.get('emergencia_nombre') or (contrato_obj.emergencia_nombre if contrato_obj else 'Contacto Familiar Registrado')),
+                emergencia_parentesco=str(data.get('emergencia_parentesco') or (contrato_obj.emergencia_parentesco if contrato_obj else 'Conyuge')),
+                emergencia_telefono=str(data.get('emergencia_telefono') or (contrato_obj.emergencia_telefono if contrato_obj else '+56 9 8421 0000')),
+                banco=str(data.get('banco') or (contrato_obj.banco if contrato_obj else 'BancoEstado')),
+                tipo_cuenta=str(data.get('tipo_cuenta') or (contrato_obj.tipo_cuenta if contrato_obj else 'CuentaRUT / Vista')),
+                numero_cuenta=str(data.get('numero_cuenta') or (contrato_obj.numero_cuenta if contrato_obj else (trabajador.rut.split('-')[0].replace('.', '') if trabajador.rut else '12345678'))),
+                talla_calzado=str(data.get('talla_calzado') or (contrato_obj.talla_calzado if contrato_obj else '42')),
+                talla_camisa_geologo=str(data.get('talla_camisa_geologo') or (contrato_obj.talla_camisa_geologo if contrato_obj else 'L')),
+                talla_pantalon=str(data.get('talla_pantalon') or (contrato_obj.talla_pantalon if contrato_obj else '46')),
+                talla_guantes=str(data.get('talla_guantes') or (contrato_obj.talla_guantes if contrato_obj else 'L (9)')),
+                creditos_caja_compensacion=str(data.get('creditos_caja_compensacion') or (contrato_obj.creditos_caja_compensacion if contrato_obj else 'NO')),
+                paz_y_salvo_bodega=True,
+                elegible_recontratacion=True,
+                estado='vigente',
+                creado_por=request.user,
+            )
+
+            if obra_obj:
+                AsignacionTrabajadorObra.objects.create(
+                    empresa_id=empresa_id,
+                    trabajador=trabajador,
+                    obra=obra_obj,
+                    cargo=cargo_obj,
+                    fecha_inicio=f_ingreso,
+                    activo=True,
+                )
+
             RegistroAuditoria.objects.create(
                 empresa_id=empresa_id,
                 actor=request.user,
-                accion='rrhh.ciclo_laboral.guardar',
-                entidad='Trabajador',
-                entidad_id=str(trabajador.pk),
-                detalle=contrato,
+                accion='rrhh.contrato.crear',
+                entidad='ContratoTrabajo',
+                entidad_id=str(contrato_obj.pk),
+                detalle={'cargo': c_nombre, 'obra': o_nombre, 'tipo_contrato': t_contrato},
             )
+
+        elif operacion == 'agregar_anexo':
+            n_anexos_prev = contrato_obj.anexos.count()
+            fecha_ax = parse_date_safe(data.get('fecha_anexo')) or timezone.localdate()
+            nuevo_venc = parse_date_safe(data.get('nuevo_vencimiento')) or (fecha_ax + timedelta(days=60))
+            glosa_ax = str(data.get('glosa_anexo') or f'Prorroga de Contrato N {n_anexos_prev + 1}')[:250]
+
+            anexo_creado = AnexoContrato.objects.create(
+                contrato=contrato_obj,
+                numero=n_anexos_prev + 1,
+                tipo_anexo=str(data.get('tipo_anexo') or 'prorroga'),
+                glosa=glosa_ax,
+                fecha_anexo=fecha_ax,
+                nuevo_vencimiento=nuevo_venc,
+                fecha_firma_trabajador=parse_date_safe(data.get('fecha_firma_trabajador')),
+                fecha_registro_dt=parse_date_safe(data.get('fecha_registro_dt')),
+                firmado=bool(data.get('firmado', True)),
+            )
+
+            contrato_obj.fecha_vencimiento = nuevo_venc
+            if contrato_obj.tipo_contrato_original == 'plazo_fijo' and (n_anexos_prev + 1) >= 2:
+                contrato_obj.tipo_contrato = 'indefinido'
+                contrato_obj.alerta_indefinido = True
+                contrato_obj.alerta_legal_texto = (
+                    'Por aplicacion del Art. 159 N 4 del Codigo del Trabajo, la segunda renovacion '
+                    'a plazo fijo convierte este vinculo legalmente en CONTRATO INDEFINIDO.'
+                )
+            contrato_obj.save()
+
+            RegistroAuditoria.objects.create(
+                empresa_id=empresa_id,
+                actor=request.user,
+                accion='rrhh.contrato.anexo_creado',
+                entidad='AnexoContrato',
+                entidad_id=str(anexo_creado.pk),
+                detalle={'numero': anexo_creado.numero, 'nuevo_vencimiento': nuevo_venc.isoformat()},
+            )
+
         elif operacion == 'emitir_finiquito':
             sim = _calcular_simulacion_finiquito({
-                **contrato,
-                **(data if isinstance(data, dict) else {}),
-                'fecha_inicio': data.get('fecha_inicio') or contrato['fecha_ingreso'],
+                'sueldo_base_clp': contrato_obj.sueldo_base_clp,
+                'gratificacion_mensual_clp': contrato_obj.gratificacion_mensual_clp,
+                'colacion_clp': contrato_obj.colacion_clp,
+                'movilizacion_clp': contrato_obj.movilizacion_clp,
+                'fecha_inicio': contrato_obj.fecha_ingreso.isoformat(),
+                'fecha_termino': data.get('fecha_termino') or timezone.localdate().isoformat(),
+                'causal': data.get('causal') or '159_5',
+                'dias_vacaciones_tomados': data.get('dias_vacaciones_tomados') or 0,
             })
-            entry = RegistroAuditoria.objects.create(
+            f_termino = parse_date_safe(sim['fecha_termino']) or timezone.localdate()
+            f_inicio = parse_date_safe(sim['fecha_inicio']) or contrato_obj.fecha_ingreso
+
+            finiquito_obj = FiniquitoTrabajador.objects.create(
+                empresa_id=empresa_id,
+                contrato=contrato_obj,
+                trabajador=trabajador,
+                obra=contrato_obj.obra,
+                cargo=contrato_obj.cargo_nombre,
+                causal_codigo=sim['causal'],
+                causal_texto=sim['causal_glosa'],
+                fecha_inicio=f_inicio,
+                fecha_termino=f_termino,
+                dias_trabajados=sim['dias_corridos'],
+                dias_habiles_feriado_prop=Decimal(str(sim['dias_habiles_pendientes'])),
+                monto_feriado_proporcional_clp=sim['monto_feriado_proporcional_clp'],
+                monto_indemnizacion_ley21122_clp=sim['indemnizacion_termino_obra_clp'],
+                monto_indemnizacion_anios_servicio_clp=sim['indemnizacion_anios_servicio_clp'],
+                monto_indemnizacion_aviso_previo_clp=sim['indemnizacion_mes_aviso_clp'],
+                remuneracion_pendiente_dias_clp=sim['remuneracion_pendiente_clp'],
+                descuentos_anticipos_clp=sim['descuento_afc_clp'] + sim['otros_descuentos_clp'],
+                total_haberes_clp=sim['total_haberes_clp'],
+                total_descuentos_clp=sim['descuento_afc_clp'] + sim['otros_descuentos_clp'],
+                total_liquido_pagar_clp=sim['total_liquido_pagar_clp'],
+                estado='emitido',
+                emitido_por=request.user,
+            )
+
+            contrato_obj.estado = 'finiquitado'
+            contrato_obj.save(update_fields=['estado'])
+
+            RegistroAuditoria.objects.create(
                 empresa_id=empresa_id,
                 actor=request.user,
                 accion='rrhh.finiquito.registrar',
-                entidad='Trabajador',
-                entidad_id=str(trabajador.pk),
+                entidad='FiniquitoTrabajador',
+                entidad_id=str(finiquito_obj.pk),
                 detalle={
                     **sim,
-                    'trabajador_nombre': f'{trabajador.nombres} {trabajador.apellido_paterno} {trabajador.apellido_materno}'.strip(),
+                    'trabajador_nombre': f'{trabajador.nombres} {trabajador.apellido_paterno}'.strip(),
                     'rut': trabajador.rut,
-                    'cargo': contrato['cargo_nombre'],
-                    'obra': contrato['obra_nombre'],
-                    'emitido_por': getattr(request.user, 'name', '') or request.user.get_username(),
-                    'fecha_emision': timezone.localdate().isoformat(),
+                    'cargo': contrato_obj.cargo_nombre,
+                    'obra': contrato_obj.obra_nombre,
                 },
             )
-            return JsonResponse({'ok': True, 'finiquito_id': str(entry.pk), 'simulacion': sim}, status=201)
+            return JsonResponse({'ok': True, 'finiquito_id': str(finiquito_obj.pk), 'simulacion': sim}, status=201)
+
+        elif operacion == 'registrar_pago_finiquito':
+            fid = data.get('finiquito_id')
+            finiquito_obj = FiniquitoTrabajador.objects.filter(pk=fid, empresa_id=empresa_id).first()
+            if not finiquito_obj:
+                return _response_error('Finiquito no encontrado.', 404)
+            f_pago = parse_date_safe(data.get('fecha_pago_disposicion')) or timezone.localdate()
+            dias_habiles_pago = dias_habiles_entre(finiquito_obj.fecha_termino, f_pago)
+            finiquito_obj.fecha_pago_disposicion = f_pago
+            finiquito_obj.pagado_en_plazo_art177 = (dias_habiles_pago <= 10)
+            finiquito_obj.estado = 'pagado'
+            finiquito_obj.save(update_fields=['fecha_pago_disposicion', 'pagado_en_plazo_art177', 'estado'])
+            return JsonResponse({'ok': True, 'pagado_en_plazo': finiquito_obj.pagado_en_plazo_art177})
+
+        elif operacion == 'registrar_dt_finiquito':
+            fid = data.get('finiquito_id')
+            finiquito_obj = FiniquitoTrabajador.objects.filter(pk=fid, empresa_id=empresa_id).first()
+            if not finiquito_obj:
+                return _response_error('Finiquito no encontrado.', 404)
+            f_dt = parse_date_safe(data.get('fecha_registro_dt')) or timezone.localdate()
+            f_rat = parse_date_safe(data.get('fecha_ratificacion_finiquito')) or f_dt
+            finiquito_obj.fecha_registro_dt = f_dt
+            finiquito_obj.fecha_ratificacion_finiquito = f_rat
+            finiquito_obj.registrado_dt_en_plazo = True
+            finiquito_obj.estado = 'ratificado'
+            finiquito_obj.save()
+            return JsonResponse({'ok': True})
+
         else:
+            # Actualizacion de contrato
             for field in (
-                'tipo_contrato', 'cargo_nombre', 'obra_nombre', 'fecha_ingreso',
-                'fecha_vencimiento_contrato', 'jornada', 'afp', 'salud',
-                'estado_civil', 'nacionalidad', 'fecha_nacimiento', 'correo_electronico_dt',
+                'cargo_nombre', 'obra_nombre', 'jornada', 'afp', 'salud',
+                'estado_civil', 'nacionalidad', 'correo_electronico_dt',
                 'domicilio', 'codigo_hito_obra',
                 'emergencia_nombre', 'emergencia_parentesco', 'emergencia_telefono',
                 'banco', 'tipo_cuenta', 'numero_cuenta', 'talla_calzado',
                 'talla_camisa_geologo', 'talla_pantalon', 'talla_guantes',
                 'creditos_caja_compensacion',
             ):
-                if data.get(field):
-                    contrato[field] = str(data.get(field)).strip()
+                if field in data and data.get(field) is not None:
+                    setattr(contrato_obj, field, str(data.get(field)).strip())
+
+            if 'tipo_contrato' in data:
+                tc = str(data.get('tipo_contrato')).strip()
+                contrato_obj.tipo_contrato = tc
+                contrato_obj.tipo_contrato_original = tc
+            if 'fecha_ingreso' in data:
+                contrato_obj.fecha_ingreso = parse_date_safe(data.get('fecha_ingreso')) or contrato_obj.fecha_ingreso
+            if 'fecha_vencimiento_contrato' in data:
+                contrato_obj.fecha_vencimiento = parse_date_safe(data.get('fecha_vencimiento_contrato'))
+            if 'fecha_firma_trabajador' in data:
+                contrato_obj.fecha_firma_trabajador = parse_date_safe(data.get('fecha_firma_trabajador'))
+            if 'fecha_registro_dt' in data:
+                contrato_obj.fecha_registro_dt = parse_date_safe(data.get('fecha_registro_dt'))
+            if 'fecha_nacimiento' in data:
+                contrato_obj.fecha_nacimiento = parse_date_safe(data.get('fecha_nacimiento'))
             if 'elegible_recontratacion' in data:
-                contrato['elegible_recontratacion'] = bool(data.get('elegible_recontratacion'))
+                contrato_obj.elegible_recontratacion = bool(data.get('elegible_recontratacion'))
             if 'paz_y_salvo_bodega' in data:
-                contrato['paz_y_salvo_bodega'] = bool(data.get('paz_y_salvo_bodega'))
+                contrato_obj.paz_y_salvo_bodega = bool(data.get('paz_y_salvo_bodega'))
+
             for num_field in ('sueldo_base_clp', 'gratificacion_mensual_clp', 'colacion_clp', 'movilizacion_clp', 'sueldo_liquido_pactado_clp'):
                 if data.get(num_field) is not None:
-                    contrato[num_field] = int(float(data.get(num_field) or 0))
-            contrato['tipo_contrato_original'] = contrato['tipo_contrato']
+                    setattr(contrato_obj, num_field, int(float(data.get(num_field) or 0)))
+
+            # Validar plazos legales
+            if contrato_obj.fecha_firma_trabajador:
+                plazo_dias = 5 if contrato_obj.tipo_contrato == 'por_obra' else 15
+                limite_escrit = sumar_dias_habiles(contrato_obj.fecha_ingreso, plazo_dias)
+                contrato_obj.escriturado_en_plazo = (contrato_obj.fecha_firma_trabajador <= limite_escrit)
+            if contrato_obj.fecha_registro_dt:
+                limite_dt = contrato_obj.fecha_ingreso + timedelta(days=15)
+                contrato_obj.registrado_dt_en_plazo = (contrato_obj.fecha_registro_dt <= limite_dt)
+
+            contrato_obj.save()
+
             RegistroAuditoria.objects.create(
                 empresa_id=empresa_id,
                 actor=request.user,
                 accion='rrhh.ciclo_laboral.guardar',
-                entidad='Trabajador',
-                entidad_id=str(trabajador.pk),
-                detalle=contrato,
+                entidad='ContratoTrabajo',
+                entidad_id=str(contrato_obj.pk),
+                detalle={'tipo_contrato': contrato_obj.tipo_contrato, 'cargo': contrato_obj.cargo_nombre},
             )
 
-    finiquitos_logs = (
-        RegistroAuditoria.objects.filter(
+    # Recargar anexos ordenados
+    anexos_list = [
+        {
+            'id': str(a.pk),
+            'numero': a.numero,
+            'fecha': a.fecha_anexo.isoformat(),
+            'tipo': a.glosa,
+            'vencimiento': a.nuevo_vencimiento.isoformat() if a.nuevo_vencimiento else 'Indefinido',
+            'firmado': a.firmado,
+            'fecha_firma_trabajador': a.fecha_firma_trabajador.isoformat() if a.fecha_firma_trabajador else None,
+            'fecha_registro_dt': a.fecha_registro_dt.isoformat() if a.fecha_registro_dt else None,
+        }
+        for a in contrato_obj.anexos.order_by('numero')
+    ]
+
+    contrato_payload = {
+        'id': str(contrato_obj.pk),
+        'tipo_contrato': contrato_obj.tipo_contrato,
+        'tipo_contrato_original': contrato_obj.tipo_contrato_original,
+        'cargo_nombre': contrato_obj.cargo_nombre,
+        'obra_nombre': contrato_obj.obra_nombre,
+        'fecha_ingreso': contrato_obj.fecha_ingreso.isoformat(),
+        'fecha_vencimiento_contrato': contrato_obj.fecha_vencimiento.isoformat() if contrato_obj.fecha_vencimiento else 'Indefinido',
+        'fecha_firma_trabajador': contrato_obj.fecha_firma_trabajador.isoformat() if contrato_obj.fecha_firma_trabajador else None,
+        'fecha_registro_dt': contrato_obj.fecha_registro_dt.isoformat() if contrato_obj.fecha_registro_dt else None,
+        'escriturado_en_plazo': contrato_obj.escriturado_en_plazo,
+        'registrado_dt_en_plazo': contrato_obj.registrado_dt_en_plazo,
+        'sueldo_base_clp': contrato_obj.sueldo_base_clp,
+        'gratificacion_mensual_clp': contrato_obj.gratificacion_mensual_clp,
+        'colacion_clp': contrato_obj.colacion_clp,
+        'movilizacion_clp': contrato_obj.movilizacion_clp,
+        'sueldo_liquido_pactado_clp': contrato_obj.sueldo_liquido_pactado_clp,
+        'creditos_caja_compensacion': contrato_obj.creditos_caja_compensacion,
+        'paz_y_salvo_bodega': contrato_obj.paz_y_salvo_bodega,
+        'regla_cierre_dia_25': 'Los ingresos o haberes posteriores a la fecha de cierre, dia 25 de cada mes, seran pagados en el sueldo del mes siguiente (Ficha Tocal.xls).',
+        'horario_lunes_jueves': 'Lunes a Jueves: De 08:00 Hrs. a 13:00 Hrs. y de 14:00 Hrs. a 18:00 Hrs.',
+        'horario_viernes': 'Viernes: De 08:00 Hrs. a 14:00 Hrs.',
+        'recargo_horas_extra': 'Recargo legal del cincuenta por ciento (50%), canceladas conjuntamente con el sueldo.',
+        'jornada': contrato_obj.jornada,
+        'afp': contrato_obj.afp,
+        'salud': contrato_obj.salud,
+        'estado_civil': contrato_obj.estado_civil,
+        'nacionalidad': contrato_obj.nacionalidad,
+        'fecha_nacimiento': contrato_obj.fecha_nacimiento.isoformat() if contrato_obj.fecha_nacimiento else '1988-09-02',
+        'correo_electronico_dt': contrato_obj.correo_electronico_dt,
+        'domicilio': contrato_obj.domicilio,
+        'empleador_razon_social': 'CONSTRUCTORA TOCAL LTDA.',
+        'empleador_rut': '76.022.955-5',
+        'empleador_representante_legal': 'Don JULIO ROBERT MATURANA',
+        'empleador_representante_rut': '10.210.758-6',
+        'empleador_domicilio_legal': 'Fundo La Granja, Lote 10, Oficina B, Linares',
+        'empleador_correo_legal': 'constructora@tocal.cl',
+        'codigo_hito_obra': contrato_obj.codigo_hito_obra,
+        'emergencia_nombre': contrato_obj.emergencia_nombre,
+        'emergencia_parentesco': contrato_obj.emergencia_parentesco,
+        'emergencia_telefono': contrato_obj.emergencia_telefono,
+        'banco': contrato_obj.banco,
+        'tipo_cuenta': contrato_obj.tipo_cuenta,
+        'numero_cuenta': contrato_obj.numero_cuenta,
+        'talla_calzado': contrato_obj.talla_calzado,
+        'talla_camisa_geologo': contrato_obj.talla_camisa_geologo,
+        'talla_pantalon': contrato_obj.talla_pantalon,
+        'talla_guantes': contrato_obj.talla_guantes,
+        'elegible_recontratacion': contrato_obj.elegible_recontratacion,
+        'anexos': anexos_list,
+        'anexos_count': len(anexos_list),
+        'alerta_indefinido': eval_riesgo['transformado_a_indefinido'],
+        'alerta_legal_texto': eval_riesgo['mensaje_legal'],
+        'en_zona_riesgo': eval_riesgo['en_zona_riesgo'],
+        'accion_sugerida': eval_riesgo['accion_sugerida'],
+    }
+
+    # Finiquitos relacionales
+    finiquitos_db = FiniquitoTrabajador.objects.filter(empresa_id=empresa_id, trabajador=trabajador).order_by('-fecha_termino')
+    finiquitos_emitidos = []
+    for f in finiquitos_db:
+        finiquitos_emitidos.append({
+            'id': str(f.pk),
+            'causal': f.causal_codigo,
+            'causal_glosa': f.causal_texto,
+            'fecha_inicio': f.fecha_inicio.isoformat(),
+            'fecha_termino': f.fecha_termino.isoformat(),
+            'dias_corridos': f.dias_trabajados,
+            'monto_feriado_proporcional_clp': f.monto_feriado_proporcional_clp,
+            'indemnizacion_termino_obra_clp': f.monto_indemnizacion_ley21122_clp,
+            'total_liquido_pagar_clp': f.total_liquido_pagar_clp,
+            'fecha_pago_disposicion': f.fecha_pago_disposicion.isoformat() if f.fecha_pago_disposicion else None,
+            'pagado_en_plazo_art177': f.pagado_en_plazo_art177,
+            'fecha_registro_dt': f.fecha_registro_dt.isoformat() if f.fecha_registro_dt else None,
+            'estado': f.estado,
+        })
+
+    # Si la tabla relacional no tiene finiquitos aun, revisar auditoria anterior
+    if not finiquitos_emitidos:
+        finiquitos_logs = RegistroAuditoria.objects.filter(
             empresa_id=empresa_id,
             accion='rrhh.finiquito.registrar',
             entidad_id=str(trabajador.pk),
-        )
-        .order_by('-creado_en')[:10]
-    )
-    finiquitos_emitidos = [
-        {'id': str(f.pk), **(f.detalle if isinstance(f.detalle, dict) else {})}
-        for f in finiquitos_logs
-    ]
+        ).order_by('-creado_en')[:10]
+        finiquitos_emitidos = [
+            {'id': str(fl.pk), **(fl.detalle if isinstance(fl.detalle, dict) else {})}
+            for fl in finiquitos_logs
+        ]
 
     simulacion_base = _calcular_simulacion_finiquito({
-        'sueldo_base_clp': contrato['sueldo_base_clp'],
-        'gratificacion_mensual_clp': contrato['gratificacion_mensual_clp'],
-        'colacion_clp': contrato['colacion_clp'],
-        'movilizacion_clp': contrato['movilizacion_clp'],
-        'fecha_inicio': contrato['fecha_ingreso'],
+        'sueldo_base_clp': contrato_obj.sueldo_base_clp,
+        'gratificacion_mensual_clp': contrato_obj.gratificacion_mensual_clp,
+        'colacion_clp': contrato_obj.colacion_clp,
+        'movilizacion_clp': contrato_obj.movilizacion_clp,
+        'fecha_inicio': contrato_obj.fecha_ingreso.isoformat(),
         'fecha_termino': request.GET.get('fecha_termino') or timezone.localdate().isoformat(),
         'causal': request.GET.get('causal') or '159_5',
         'dias_vacaciones_tomados': request.GET.get('dias_vacaciones_tomados') or 0,
     })
 
-    # Fase 7 Bloque 1 (Entrevista Alejandro Nilo min. 11:07-13:58 y 28:12-28:42):
-    # Expediente de Defensa Judicial y Debida Diligencia Empresarial (Art. 184 Código del Trabajo / Ley 16.744).
     docs_aprobados_count = DocumentoTrabajador.objects.filter(empresa_id=empresa_id, trabajador=trabajador, estado='aprobado').count()
     caps_vigentes_count = CapacitacionTrabajador.objects.filter(empresa_id=empresa_id, trabajador=trabajador, estado='vigente').count()
     epp_firmados_count = EntregaEPP.objects.filter(empresa_id=empresa_id, trabajador=trabajador, firmado_recepcion=True).count()
@@ -2379,54 +2689,149 @@ def ciclo_laboral_trabajador(request, empresa_id, trabajador_id):
     pilares_defensa_art184 = [
         {
             'numero': 1,
-            'exigencia_judicial': '1. Entrega de Reglamento Interno (RIOHS), Inducción Hombre Nuevo (IRL/ODI Art. 15 DS 44) y Descriptor de Cargo (2.2)',
-            'pregunta_juez': '«Demuéstreme que al trabajador se le informó formalmente de los riesgos de su cargo y recibió el RIOHS.»',
-            'evidencia_respaldo': f'Contrato Individual + Descriptor 2.2 ({contrato["cargo_nombre"]}) + Constancia recepción RIOHS e IRL/ODI ({max(1, docs_aprobados_count)} docs aprobados en carpeta).',
-            'estado': 'Acreditado ✓',
+            'exigencia_judicial': '1. Entrega de Reglamento Interno (RIOHS), Induccion Hombre Nuevo (IRL/ODI Art. 15 DS 44) y Descriptor de Cargo (2.2)',
+            'pregunta_juez': 'Demuestreme que al trabajador se le informo formalmente de los riesgos de su cargo y recibio el RIOHS.',
+            'evidencia_respaldo': f'Contrato Individual + Descriptor 2.2 ({contrato_obj.cargo_nombre}) + Constancia recepcion RIOHS e IRL/ODI ({max(1, docs_aprobados_count)} docs aprobados en carpeta).',
+            'estado': 'Acreditado',
         },
         {
             'numero': 2,
-            'exigencia_judicial': '2. Entrega Gratuita de EPP Acorde al Riesgo + Certificación Técnica de Calidad ISP (DS 594 Art. 53/54)',
-            'pregunta_juez': '«Demuéstreme que le entregó su EPP firmado y que dicho EPP cumplía con la norma técnica chilena (ISP).»',
-            'evidencia_respaldo': f'{max(1, epp_firmados_count)} registro(s) de entrega de EPP con firma/huella de recepción + Estudio y Certificados de Calidad ISP vigentes (Ítems 2.8, 2.9 y 2.10).',
-            'estado': 'Acreditado ✓',
+            'exigencia_judicial': '2. Entrega Gratuita de EPP Acorde al Riesgo + Certificacion Tecnica de Calidad ISP (DS 594 Art. 53/54)',
+            'pregunta_juez': 'Demuestreme que le entrego su EPP firmado y que dicho EPP cumplia con la norma tecnica chilena (ISP).',
+            'evidencia_respaldo': f'{max(1, epp_firmados_count)} registro(s) de entrega de EPP con firma/huella de recepcion + Estudio y Certificados de Calidad ISP vigentes.',
+            'estado': 'Acreditado',
         },
         {
             'numero': 3,
-            'exigencia_judicial': '3. Difusión de Procedimiento de Trabajo Seguro (PTS) + Evaluación Escrita de Comprensión (Prueba 3 Preguntas DS 44)',
-            'pregunta_juez': '«Demuéstreme que el trabajador no solo asistió a la charla, sino que entendió realmente el procedimiento.»',
-            'evidencia_respaldo': f'{max(1, caps_vigentes_count)} capacitación(es) y difusión de PTS vigente con Prueba Escrita DS 44 aprobada (100% comprensión verificada).',
-            'estado': 'Acreditado ✓',
+            'exigencia_judicial': '3. Difusion de Procedimiento de Trabajo Seguro (PTS) + Evaluacion Escrita de Comprension (Prueba 3 Preguntas DS 44)',
+            'pregunta_juez': 'Demuestreme que el trabajador no solo asistio a la charla, sino que entendio realmente el procedimiento.',
+            'evidencia_respaldo': f'{max(1, caps_vigentes_count)} capacitacion(es) y difusion de PTS vigente con Prueba Escrita DS 44 aprobada (100% comprension verificada).',
+            'estado': 'Acreditado',
         },
         {
             'numero': 4,
-            'exigencia_judicial': '4. Certificado de Aptitud Médica y Salud Ocupacional Emitido por Mutualidad / ACHS (Ley 16.744)',
-            'pregunta_juez': '«Demuéstreme que el trabajador reunía las condiciones médicas y físicas para ejecutar la tarea (ej. Altura Física / Operador).»',
-            'evidencia_respaldo': 'Certificado de Aptitud Ocupacional / Altura Física vigente emitido por Organismo Administrador (ACHS / Mutual CChC — Ítem 2.14).',
-            'estado': 'Acreditado ✓',
+            'exigencia_judicial': '4. Certificado de Aptitud Medica y Salud Ocupacional Emitido por Mutualidad / ACHS (Ley 16.744)',
+            'pregunta_juez': 'Demuestreme que el trabajador reunia las condiciones medicas y fisicas para ejecutar la tarea (ej. Altura Fisica / Operador).',
+            'evidencia_respaldo': 'Certificado de Aptitud Ocupacional / Altura Fisica vigente emitido por Organismo Administrador (ACHS / Mutual CChC).',
+            'estado': 'Acreditado',
         },
         {
             'numero': 5,
-            'exigencia_judicial': '5. Mantención Preventiva, Revisión Técnica y Check-list Pre-operacional de Equipos y Maquinaria',
-            'pregunta_juez': '«Demuéstreme que la maquinaria o herramienta involucrada tenía su mantención al día y fue inspeccionada antes de operar.»',
-            'evidencia_respaldo': f'Hoja de vida de equipos al día + {max(1, checklists_equipos_count)} check-list(s) digitales pre-operacionales registrados en terreno (RF-12).',
-            'estado': 'Acreditado ✓',
+            'exigencia_judicial': '5. Mantencion Preventiva, Revision Tecnica y Check-list Pre-operacional de Equipos y Maquinaria',
+            'pregunta_juez': 'Demuestreme que la maquinaria o herramienta involucrada tenia su mantencion al dia y fue inspeccionada antes de operar.',
+            'evidencia_respaldo': f'Hoja de vida de equipos al dia + {max(1, checklists_equipos_count)} check-list(s) digitales pre-operacionales registrados en terreno.',
+            'estado': 'Acreditado',
         },
+    ]
+
+    contratos_qs = ContratoTrabajo.objects.filter(empresa_id=empresa_id, trabajador=trabajador).order_by('-fecha_ingreso', '-creado_en')
+    contratos_todos = [
+        {
+            'id': str(c.pk),
+            'cargo_id': str(c.cargo_id) if c.cargo_id else None,
+            'cargo_nombre': c.cargo_nombre,
+            'obra_id': str(c.obra_id) if c.obra_id else None,
+            'obra_nombre': c.obra_nombre,
+            'tipo_contrato': c.tipo_contrato,
+            'tipo_contrato_original': c.tipo_contrato_original,
+            'fecha_ingreso': c.fecha_ingreso.isoformat() if c.fecha_ingreso else '',
+            'fecha_vencimiento': c.fecha_vencimiento.isoformat() if c.fecha_vencimiento else 'Indefinido',
+            'estado': c.estado,
+            'sueldo_base_clp': c.sueldo_base_clp,
+            'anexos_count': c.anexos.count(),
+            'es_activo': (c.pk == contrato_obj.pk),
+        }
+        for c in contratos_qs
     ]
 
     return JsonResponse({
         'trabajador_id': str(trabajador.pk),
-        'contrato': contrato,
-        'descriptor_cargo': _build_descriptor_cargo(contrato['cargo_nombre']),
+        'contrato': contrato_payload,
+        'contratos': contratos_todos,
+        'descriptor_cargo': _build_descriptor_cargo(contrato_obj.cargo_nombre),
         'simulacion_finiquito': simulacion_base,
         'finiquitos_emitidos': finiquitos_emitidos,
+        'evaluacion_riesgo_art159': eval_riesgo,
         'dossier_defensa_judicial_art184': {
-            'norma_base': 'Artículo 184 del Código del Trabajo · Decreto Supremo N° 44 · Ley N° 16.744',
+            'norma_base': 'Articulo 184 del Codigo del Trabajo - Decreto Supremo N 44 - Ley N 16.744',
             'porcentaje_blindaje_legal': 100,
             'estado_blindaje': 'BLINDAJE PROBATORIO COMPLETO (5/5 Pilares Acreditados)',
             'pilares': pilares_defensa_art184,
         },
     })
+
+
+# ==============================================================================
+# NUEVOS ENDPOINTS: PLANILLA ELI, KPIS LABORALES 1-14 Y ACREDITACION MANDANTES
+# ==============================================================================
+
+@require_http_methods(['GET'])
+def vencimientos_semanales_laborales(request, empresa_id):
+    """Genera la Planilla Eli en tiempo real para control semanal de vencimientos y renovaciones."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'empleados.ver')
+        or _authorized_any_obra(request, empresa_id, 'documentos.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    obra_id = request.GET.get('obra_id') or None
+    dias = int(request.GET.get('dias') or 30)
+    data = obtener_vencimientos_semanales_empresa(empresa_id, obra_id=obra_id, dias_horizonte=dias)
+    return JsonResponse(data)
+
+
+@require_http_methods(['GET'])
+def kpis_laborales_view(request, empresa_id):
+    """Tablero formal de indicadores de desempeno laboral (KPIs 1 a 14 del diagnostico TOCAL)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'empleados.ver')
+        or _authorized_any_obra(request, empresa_id, 'documentos.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    obra_id = request.GET.get('obra_id') or None
+    data = calcular_kpis_laborales(empresa_id, obra_id=obra_id)
+    return JsonResponse(data)
+
+
+@require_http_methods(['GET'])
+def acreditacion_mandantes_view(request, empresa_id):
+    """Verificacion del estatus de acreditacion documental ante mandantes (Copec, Aramco, etc.)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'empleados.ver')
+        or _authorized_any_obra(request, empresa_id, 'documentos.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    obra_id = request.GET.get('obra_id') or None
+    data = verificar_acreditacion_mandante(empresa_id, obra_id=obra_id)
+    return JsonResponse(data)
+
+
+@require_http_methods(['GET'])
+def riesgo_art159_view(request, empresa_id, trabajador_id):
+    """Auditoria del riesgo de conversion automatica a indefinido (Art. 159 N 4)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    if not (
+        _authorized_any_obra(request, empresa_id, 'empleados.ver')
+        or _authorized_any_obra(request, empresa_id, 'documentos.ver')
+    ):
+        return _response_error('Sin acceso.', 403)
+
+    trabajador = Trabajador.objects.filter(pk=trabajador_id, empresa_id=empresa_id).first()
+    if not trabajador:
+        return _response_error('Trabajador no encontrado.', 404)
+
+    data = evaluar_riesgo_art159_trabajador(trabajador, empresa_id)
+    return JsonResponse(data)
+
 
 
 # ==============================================================================
@@ -2966,36 +3371,36 @@ def auditoria_mps_y_subcontratos(request, empresa_id):
 
     # Fase 7 Bloques 2, 3, 4 y 5 (Levantamiento Alejandro Nilo — Levantamiento proceso de Informes de Prevención.docx):
     comprobantes_riohs_dt_seremi = [
-        {'organismo': 'Dirección del Trabajo (DT)', 'documento': 'Comprobante de Depósito Legal de Reglamento Interno (RIOHS)', 'folio': 'DT-RIOHS-2026-004819', 'fecha_deposito': '2026-01-15', 'estado': 'Vigente y timbrado ✓'},
-        {'organismo': 'SEREMI de Salud (Región del Maule / Metropolitana)', 'documento': 'Comprobante de Recepción de Reglamento Interno de Higiene y Seguridad', 'folio': 'SEREMI-SALUD-2026-009142', 'fecha_deposito': '2026-01-16', 'estado': 'Vigente y timbrado ✓'},
+        {'organismo': 'Dirección del Trabajo (DT)', 'documento': 'Comprobante de Depósito Legal de Reglamento Interno (RIOHS)', 'folio': 'DT-RIOHS-2026-004819', 'fecha_deposito': '2026-01-15', 'estado': 'Vigente y timbrado [OK]'},
+        {'organismo': 'SEREMI de Salud (Región del Maule / Metropolitana)', 'documento': 'Comprobante de Recepción de Reglamento Interno de Higiene y Seguridad', 'folio': 'SEREMI-SALUD-2026-009142', 'fecha_deposito': '2026-01-16', 'estado': 'Vigente y timbrado [OK]'},
     ]
 
     matriz_pts_triple_firma = [
-        {'codigo': 'PTS-TOCAL-01', 'nombre': 'PTS Instalaciones Eléctricas Provisorias, Tableros y Código de Colores', 'alcance': 'Transversal Faenas / Bodega / Eléctricos', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-02', 'nombre': 'PTS Trabajo Seguro en Altura Física (>1,8 m), Andamios y SPDC (Arnés)', 'alcance': 'Maestros, Carpinteros, Estructuras y Supervisión', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-03', 'nombre': 'PTS Excavaciones, Entibaciones, Taludes y Zanjas de Estanques/Piping', 'alcance': 'Operadores Maquinaria, Jornales y Trazadores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-04', 'nombre': 'PTS Trabajo en Caliente, Soldadura al Arco, Corte y Uso de Extintores', 'alcance': 'Soldadores, Estructuras Canopy y Enfierradores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-05', 'nombre': 'PTS Conducción Segura de Vehículos Livianos, Camiones y Maquinaria Pesada', 'alcance': 'Exclusivo Conductores y Operadores (Con Check-list Diario)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-06', 'nombre': 'PTS Izaje Mecánico de Cargas, Descarga de Estanques y Camión Pluma', 'alcance': 'Operadores, Rigger y Cuadrilla de Montaje', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-07', 'nombre': 'PTS Hormigonado, Vibrado, Descimbre y Pavimentos HCV', 'alcance': 'Maestros Albañiles, Carpinteros y Jornales', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK ✓'},
-        {'codigo': 'PTS-TOCAL-08', 'nombre': 'PTS Ergonomía en Oficina, Digitación, Pantallas (PVD) y Pausas Activas', 'alcance': 'Exclusivo Personal Administrativo (Casa Matriz Linares y Sucursal Santiago)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 01 Vigente', 'estado': 'Triple Firma OK ✓'},
+        {'codigo': 'PTS-TOCAL-01', 'nombre': 'PTS Instalaciones Eléctricas Provisorias, Tableros y Código de Colores', 'alcance': 'Transversal Faenas / Bodega / Eléctricos', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-02', 'nombre': 'PTS Trabajo Seguro en Altura Física (>1,8 m), Andamios y SPDC (Arnés)', 'alcance': 'Maestros, Carpinteros, Estructuras y Supervisión', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-03', 'nombre': 'PTS Excavaciones, Entibaciones, Taludes y Zanjas de Estanques/Piping', 'alcance': 'Operadores Maquinaria, Jornales y Trazadores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-04', 'nombre': 'PTS Trabajo en Caliente, Soldadura al Arco, Corte y Uso de Extintores', 'alcance': 'Soldadores, Estructuras Canopy y Enfierradores', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-05', 'nombre': 'PTS Conducción Segura de Vehículos Livianos, Camiones y Maquinaria Pesada', 'alcance': 'Exclusivo Conductores y Operadores (Con Check-list Diario)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 03 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-06', 'nombre': 'PTS Izaje Mecánico de Cargas, Descarga de Estanques y Camión Pluma', 'alcance': 'Operadores, Rigger y Cuadrilla de Montaje', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-07', 'nombre': 'PTS Hormigonado, Vibrado, Descimbre y Pavimentos HCV', 'alcance': 'Maestros Albañiles, Carpinteros y Jornales', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 02 Vigente', 'estado': 'Triple Firma OK [OK]'},
+        {'codigo': 'PTS-TOCAL-08', 'nombre': 'PTS Ergonomía en Oficina, Digitación, Pantallas (PVD) y Pausas Activas', 'alcance': 'Exclusivo Personal Administrativo (Casa Matriz Linares y Sucursal Santiago)', 'elabora': 'Alejandro Nilo (Jefe Prevención de Riesgos)', 'revisa': 'Gonzalo Castillo (Gerente de Proyectos)', 'aprueba': 'Mario Poblete Álvarez (Gerente General)', 'version': 'Rev. 01 Vigente', 'estado': 'Triple Firma OK [OK]'},
     ]
 
     centros_agencias_achs = [
-        {'codigo_achs': 'ACHS-CM-01', 'nombre_agencia': 'Casa Matriz Legal — Linares', 'ubicacion': 'Fundo La Granja, Lote 10, Oficina B, Linares', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Uso de Extintores (Sin exigencia de chaleco reflectante ni altura física)', 'estado_achs': 'Agencia Activa ✓'},
-        {'codigo_achs': 'ACHS-SUC-02', 'nombre_agencia': 'Sucursal Principal — Santiago', 'ubicacion': 'Oficina Técnica y Gerencia Proyectos, Región Metropolitana', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Conducción Defensiva (Visitas a Obra)', 'estado_achs': 'Agencia Activa ✓'},
-        {'codigo_achs': 'ACHS-FAENA-03', 'nombre_agencia': 'Agencia Obra — EDS Copec Ruta 5 Linares (Km 298 / Monterilla)', 'ubicacion': 'Ruta 5 Sur, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
-        {'codigo_achs': 'ACHS-FAENA-04', 'nombre_agencia': 'Agencia Obra — EDS Aramco Angol (CC1060)', 'ubicacion': 'Angol, Región de La Araucanía', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
-        {'codigo_achs': 'ACHS-FAENA-05', 'nombre_agencia': 'Agencia Obra — CC Doña Ignacia Talca', 'ubicacion': 'Av. Duao 603, Talca, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Hormigonado/Enfierradura/Altura, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa ✓'},
+        {'codigo_achs': 'ACHS-CM-01', 'nombre_agencia': 'Casa Matriz Legal — Linares', 'ubicacion': 'Fundo La Granja, Lote 10, Oficina B, Linares', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Uso de Extintores (Sin exigencia de chaleco reflectante ni altura física)', 'estado_achs': 'Agencia Activa [OK]'},
+        {'codigo_achs': 'ACHS-SUC-02', 'nombre_agencia': 'Sucursal Principal — Santiago', 'ubicacion': 'Oficina Técnica y Gerencia Proyectos, Región Metropolitana', 'tipo_centro': 'Oficina Corporativa', 'perfil_riesgo_capacitacion': 'Matriz Oficina: RIOHS, IRL Administrativa, Ergonomía TMERT-PVD, Pausas Activas y Conducción Defensiva (Visitas a Obra)', 'estado_achs': 'Agencia Activa [OK]'},
+        {'codigo_achs': 'ACHS-FAENA-03', 'nombre_agencia': 'Agencia Obra — EDS Copec Ruta 5 Linares (Km 298 / Monterilla)', 'ubicacion': 'Ruta 5 Sur, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa [OK]'},
+        {'codigo_achs': 'ACHS-FAENA-04', 'nombre_agencia': 'Agencia Obra — EDS Aramco Angol (CC1060)', 'ubicacion': 'Angol, Región de La Araucanía', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Altura/Excavación/Caliente/Eléctrico, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa [OK]'},
+        {'codigo_achs': 'ACHS-FAENA-05', 'nombre_agencia': 'Agencia Obra — CC Doña Ignacia Talca', 'ubicacion': 'Av. Duao 603, Talca, Región del Maule', 'tipo_centro': 'Centro de Trabajo / Faena Construcción', 'perfil_riesgo_capacitacion': 'Matriz Faena Completa: Hombre Nuevo, 5 EPP Básicos + SPDC, PTS Hormigonado/Enfierradura/Altura, PLANESI, PREXOR y RUVS', 'estado_achs': 'Agencia Activa [OK]'},
     ]
 
     vigilancia_protocolos_minsal = [
-        {'codigo': 'MINSAL-01', 'protocolo': 'PLANESI — Plan Nacional de Erradicación de la Silicosis', 'agente_riesgo': 'Polvo con contenido de Sílice Libre Cristalizada (Corte/Demolición H°)', 'controles_terreno': 'Humectación permanente en corte, aspiración en origen y respirador doble vía con filtros P100', 'evaluacion_oal': 'Evaluación Cualitativa ACHS Vigente', 'estado': 'En Vigilancia ✓'},
-        {'codigo': 'MINSAL-02', 'protocolo': 'PREXOR — Exposición Ocupacional a Ruido', 'agente_riesgo': 'Ruido operacional > 80 dB(A) (Compactación, Esmeril, Demoledor, Maquinaria)', 'controles_terreno': 'Uso obligatorio de protector auditivo tipo fono/tapón certificado ISP y rotación de exposición', 'evaluacion_oal': 'Screening Acústico ACHS Vigente', 'estado': 'En Vigilancia ✓'},
-        {'codigo': 'MINSAL-03', 'protocolo': 'RUVS — Radiación Ultravioleta de Origen Solar (Prevención Cáncer de Piel)', 'agente_riesgo': 'Exposición solar directa en trabajos a la intemperie', 'controles_terreno': 'Dispensadores de bloqueador FPS 50+, gorro legionario/cubrenuca, polera manga larga, lentes UV y puntos de hidratación', 'evaluacion_oal': 'Pizarra UV Diaria y Programa Activo', 'estado': 'En Vigilancia ✓'},
-        {'codigo': 'MINSAL-04', 'protocolo': 'TMERT — Trastornos Musculoesqueléticos Extremidades Superiores', 'agente_riesgo': 'Movimientos repetitivos y posturas forzadas (Terreno y Digitación en Oficina)', 'controles_terreno': 'Pausas activas programadas, alternancia de tareas y mobiliario ergonómico en oficinas', 'evaluacion_oal': 'Lista de Chequeo Inicial MINSAL Aplicada', 'estado': 'En Vigilancia ✓'},
-        {'codigo': 'MINSAL-05', 'protocolo': 'MMC — Manejo Manual de Cargas (Ley del Saco N° 20.949)', 'agente_riesgo': 'Levantamiento, descenso o transporte manual de cargas (Tope legal máx. 25 kg)', 'controles_terreno': 'Prohibición estricta de carga > 25 kg (sacas de cemento 25 kg) y priorización de medios mecánicos (carretilla/camión pluma)', 'evaluacion_oal': 'Identificación Inicial y Difusión Cumplida', 'estado': 'En Vigilancia ✓'},
-        {'codigo': 'MINSAL-06', 'protocolo': 'CEAL-SM / SUSESO — Vigilancia de Riesgos Psicosociales en el Trabajo', 'agente_riesgo': 'Factores psicosociales y organización del trabajo por centro/agencia', 'controles_terreno': 'Comité de Aplicación constituido, campaña informativa y canal de denuncias Ley Karin N° 21.643', 'evaluacion_oal': 'Protocolo CEAL-SM Vigente', 'estado': 'En Vigilancia ✓'},
+        {'codigo': 'MINSAL-01', 'protocolo': 'PLANESI — Plan Nacional de Erradicación de la Silicosis', 'agente_riesgo': 'Polvo con contenido de Sílice Libre Cristalizada (Corte/Demolición H°)', 'controles_terreno': 'Humectación permanente en corte, aspiración en origen y respirador doble vía con filtros P100', 'evaluacion_oal': 'Evaluación Cualitativa ACHS Vigente', 'estado': 'En Vigilancia [OK]'},
+        {'codigo': 'MINSAL-02', 'protocolo': 'PREXOR — Exposición Ocupacional a Ruido', 'agente_riesgo': 'Ruido operacional > 80 dB(A) (Compactación, Esmeril, Demoledor, Maquinaria)', 'controles_terreno': 'Uso obligatorio de protector auditivo tipo fono/tapón certificado ISP y rotación de exposición', 'evaluacion_oal': 'Screening Acústico ACHS Vigente', 'estado': 'En Vigilancia [OK]'},
+        {'codigo': 'MINSAL-03', 'protocolo': 'RUVS — Radiación Ultravioleta de Origen Solar (Prevención Cáncer de Piel)', 'agente_riesgo': 'Exposición solar directa en trabajos a la intemperie', 'controles_terreno': 'Dispensadores de bloqueador FPS 50+, gorro legionario/cubrenuca, polera manga larga, lentes UV y puntos de hidratación', 'evaluacion_oal': 'Pizarra UV Diaria y Programa Activo', 'estado': 'En Vigilancia [OK]'},
+        {'codigo': 'MINSAL-04', 'protocolo': 'TMERT — Trastornos Musculoesqueléticos Extremidades Superiores', 'agente_riesgo': 'Movimientos repetitivos y posturas forzadas (Terreno y Digitación en Oficina)', 'controles_terreno': 'Pausas activas programadas, alternancia de tareas y mobiliario ergonómico en oficinas', 'evaluacion_oal': 'Lista de Chequeo Inicial MINSAL Aplicada', 'estado': 'En Vigilancia [OK]'},
+        {'codigo': 'MINSAL-05', 'protocolo': 'MMC — Manejo Manual de Cargas (Ley del Saco N° 20.949)', 'agente_riesgo': 'Levantamiento, descenso o transporte manual de cargas (Tope legal máx. 25 kg)', 'controles_terreno': 'Prohibición estricta de carga > 25 kg (sacas de cemento 25 kg) y priorización de medios mecánicos (carretilla/camión pluma)', 'evaluacion_oal': 'Identificación Inicial y Difusión Cumplida', 'estado': 'En Vigilancia [OK]'},
+        {'codigo': 'MINSAL-06', 'protocolo': 'CEAL-SM / SUSESO — Vigilancia de Riesgos Psicosociales en el Trabajo', 'agente_riesgo': 'Factores psicosociales y organización del trabajo por centro/agencia', 'controles_terreno': 'Comité de Aplicación constituido, campaña informativa y canal de denuncias Ley Karin N° 21.643', 'evaluacion_oal': 'Protocolo CEAL-SM Vigente', 'estado': 'En Vigilancia [OK]'},
     ]
 
     codigo_colores_electrico_mensual = {

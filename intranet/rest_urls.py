@@ -2,6 +2,7 @@ from django.urls import path
 from . import rest_api as a
 from . import privacy_api
 from . import workforce_api as w
+from . import ai_api
 
 urlpatterns = [
     path('empresas/<uuid:empresa_id>/cargos', w.cargos),
@@ -44,5 +45,7 @@ urlpatterns = [
     path('privacidad/solicitudes', privacy_api.requests),
     path('privacidad/solicitudes/<str:pk>', privacy_api.manage_request),
     path('privacidad/portabilidad', privacy_api.portabilidad),
+    path('ai/config', ai_api.chat_config),
+    path('ai/chat', ai_api.chat_message),
     path('files/<path:key>', a.private_file),
 ]

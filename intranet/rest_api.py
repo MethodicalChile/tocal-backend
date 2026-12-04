@@ -258,6 +258,13 @@ def session(request):
 
 @api_call()
 def dashboard(request):
+    from django.core.cache import cache
+
+    cache_key = f"dashboard_user_{request.user.pk}"
+    cached_payload = cache.get(cache_key)
+    if cached_payload is not None:
+        return response(cached_payload)
+
     obras = list(visible_obras(request.user))
     summaries = [s.obra_summary(o, svg=False) for o in obras]
     today = timezone.localdate()
@@ -340,7 +347,7 @@ def dashboard(request):
         financiero_pct = round((cursado_uf / contrato_uf) * 100, 1) if contrato_uf > 0 else 0.0
         desfase_facturacion_pp = round(financiero_pct - avance_real_pct, 1)
 
-        ger_ext = _obra_gerencia_extensions(o)
+        ger_ext = _obra_gerencia_extensions(o, summ=summ)
         comp_res = ger_ext.get('resumen_compromisos') or {}
         alertas_lunes_pend = sum(1 for a in (ger_ext.get('alertas_fotograficas_lunes') or []) if not a.get('resuelta'))
         pdr_pct = round(float((summ.get('checklist') or {}).get('pct') or 100), 1)
@@ -373,24 +380,26 @@ def dashboard(request):
             'semaforo': semaforo,
         })
 
-    return response({'cards': obra_cards(summaries, s.obra_rubros(obras) if obras else {}),
-                     'active': sum(o.activa for o in obras),
-                     'pending': sum(x['pending'] for x in summaries),
-                     'staff': sum(x['total_people'] for x in summaries),
-                     'accidents': sum((x['last_staff'] or {}).get('accidentes_acum', 0) for x in summaries),
-                     'average_progress': sum(x['real'] for x in curves)/len(curves) if curves else None,
-                     'sales': sales,
-                     'sales_spark': sales_spark_data(sales, today.year) if sales else None,
-                     'sales_note': sales_note(sales, today.year) if sales else '',
-                     'matriz_procesos_methodical': matriz_procesos_methodical,
-                     'mesa_control_lunes': mesa_control_lunes,
-                     'year': today.year})
+    payload = {'cards': obra_cards(summaries, s.obra_rubros(obras) if obras else {}),
+               'active': sum(o.activa for o in obras),
+               'pending': sum(x['pending'] for x in summaries),
+               'staff': sum(x['total_people'] for x in summaries),
+               'accidents': sum((x['last_staff'] or {}).get('accidentes_acum', 0) for x in summaries),
+               'average_progress': sum(x['real'] for x in curves)/len(curves) if curves else None,
+               'sales': sales,
+               'sales_spark': sales_spark_data(sales, today.year) if sales else None,
+               'sales_note': sales_note(sales, today.year) if sales else '',
+               'matriz_procesos_methodical': matriz_procesos_methodical,
+               'mesa_control_lunes': mesa_control_lunes,
+               'year': today.year}
+    cache.set(cache_key, payload, 45)
+    return response(payload)
 
 
-def _obra_gerencia_extensions(obra):
+def _obra_gerencia_extensions(obra, summ=None):
     """Fase 4 (Entrevistas Gonzalo Castillo):
-    1. Bitácora de Visitas a Terreno y Compromisos ('De las 10 tareas acordadas: 7 resueltas ✓ y 3 pendientes ⚠️')
-    2. Revisión Interactiva de Fotografías en Reunión de Lunes (Alertas de fotos para verificar en terreno)
+    1. Bitacora de Visitas a Terreno y Compromisos ('De las 10 tareas acordadas: 7 resueltas [OK] y 3 pendientes [PENDIENTE]')
+    2. Revision Interactiva de Fotografias en Reunion de Lunes (Alertas de fotos para verificar en terreno)
     3. Control de 'Sacos de Plata' (Presupuesto Objetivo Ondac vs. Comprometido iConstruye) y Bolsa de HH Presupuestadas vs. Reales.
     """
     from apps.authorization.models import RegistroAuditoria
@@ -511,7 +520,10 @@ def _obra_gerencia_extensions(obra):
     hh_presupuestadas_total = max(15000, int(round(monto_contrato_uf * 1.05))) if monto_contrato_uf > 1000 else 18500
     pct_hh_consumidas = round((hh_reales_acum / max(1, hh_presupuestadas_total)) * 100.0, 1)
 
-    curves = s.curves_for(obra, svg=False)
+    if summ and summ.get('curves'):
+        curves = summ['curves']
+    else:
+        curves = s.curves_for(obra, svg=False)
     avance_fisico_real_pct = round(float(curves[0]['state']['real'] or 0), 1) if (curves and curves[0].get('state')) else 72.4
 
     presupuesto_objetivo_total_uf = round(monto_contrato_uf * 0.84, 2)  # Costo directo objetivo Ondac (84% del venta)
@@ -549,7 +561,7 @@ def _obra_gerencia_extensions(obra):
             'resueltas': resueltas_comp,
             'pendientes': pendientes_comp,
             'porcentaje_cumplimiento': round((resueltas_comp / max(1, total_comp)) * 100.0, 1),
-            'glosa_ejecutiva': f'De las {total_comp} tareas acordadas en visitas de Gerencia: {resueltas_comp} resueltas ✓ y {pendientes_comp} pendientes en terreno ⚠️',
+            'glosa_ejecutiva': f'De las {total_comp} tareas acordadas en visitas de Gerencia: {resueltas_comp} resueltas [OK] y {pendientes_comp} pendientes en terreno [PENDIENTE]',
             'compromisos': compromisos,
         },
         'alertas_fotos_terreno': alertas_fotos,
@@ -735,19 +747,19 @@ def pdr(request, obra_id):
         duchas_req = max(6, (dotacion_actual // 10))
 
     subcapitulos_terreno_4_1_a_4_12 = [
-        {'codigo': '4.0', 'subcapitulo': 'General Terreno (Supervisor, Permisos PTW 4.2, AST 4.3, Prohibición fumar/hidrocarburos)', 'items_evaluados': '4.1 a 4.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.1', 'subcapitulo': 'Seguridad Industrial (Vías despejadas, Iluminación, Desniveles, SUSPEL, Barandas y Líneas de vida)', 'items_evaluados': '4.1.1 a 4.1.7 (7 ítems)', 'cumplimiento_pct': 95.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.2', 'subcapitulo': 'Andamio Tubular Metálico (Certificación, Memoria de cálculo proveedor, Base, Plomo y Diagonales)', 'items_evaluados': '4.2.1 a 4.2.6 (6 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.3', 'subcapitulo': 'Excavaciones (Señalización, Barreras duras peatonales/vehiculares 1 m, Radio giro > 1,5 m y Barbiquejo)', 'items_evaluados': '4.3.1 a 4.3.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.4', 'subcapitulo': 'Instalaciones Eléctricas Provisorias (Automático/Diferencial, Enchufes sanos, Sin cables a la vista y Señalética)', 'items_evaluados': '4.4.1 a 4.4.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.5', 'subcapitulo': 'Emergencias y Trauma (Vías escape, PEE, Panel UV, Tabla espinal, Inmovilizadores, Collar cervical, Botiquín y Extintores)', 'items_evaluados': '4.5.1 a 4.5.9 (9 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.6', 'subcapitulo': 'Elementos de Protección Personal en Terreno (Auditiva, Respiratoria, Ocular y Estado de conservación)', 'items_evaluados': '4.6.1 a 4.6.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.7', 'subcapitulo': 'Trabajos de Soldadura y Oxicorte (Careta/Cuero, Superficies, Biombo, Extintor, Máquina soldar y Ventilación)', 'items_evaluados': '4.7.1 a 4.7.6 (6 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.8', 'subcapitulo': 'Higiene Industrial (Información del riesgo ambiental y control eficaz en el punto)', 'items_evaluados': '4.8.1 a 4.8.2 (2 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.9', 'subcapitulo': 'Herramientas Eléctricas y Maquinaria Menor (Carcasas, Codificación color del mes, Betoneras y Mantención)', 'items_evaluados': '4.9.1 a 4.9.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.10', 'subcapitulo': 'Maquinaria Mayor y Movimiento de Tierras (Alarma retroceso, Baliza, Protecciones transmisión y Reflectante)', 'items_evaluados': '4.10.1 a 4.10.3 (3 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.11', 'subcapitulo': 'Instalación de Faena DS N° 594 (Comedores, Excusados, Duchas, Casilleros Guardarropas y Lavatorios)', 'items_evaluados': '4.11.1 a 4.11.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
-        {'codigo': '4.12', 'subcapitulo': 'Trabajo en Altura Física (Examen médico > 1,5 m vigente, Uso obligatorio de arnés SPDC y Capacitación)', 'items_evaluados': '4.12.1 a 4.12.3 (3 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple ✓'},
+        {'codigo': '4.0', 'subcapitulo': 'General Terreno (Supervisor, Permisos PTW 4.2, AST 4.3, Prohibición fumar/hidrocarburos)', 'items_evaluados': '4.1 a 4.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.1', 'subcapitulo': 'Seguridad Industrial (Vías despejadas, Iluminación, Desniveles, SUSPEL, Barandas y Líneas de vida)', 'items_evaluados': '4.1.1 a 4.1.7 (7 ítems)', 'cumplimiento_pct': 95.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.2', 'subcapitulo': 'Andamio Tubular Metálico (Certificación, Memoria de cálculo proveedor, Base, Plomo y Diagonales)', 'items_evaluados': '4.2.1 a 4.2.6 (6 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.3', 'subcapitulo': 'Excavaciones (Señalización, Barreras duras peatonales/vehiculares 1 m, Radio giro > 1,5 m y Barbiquejo)', 'items_evaluados': '4.3.1 a 4.3.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.4', 'subcapitulo': 'Instalaciones Eléctricas Provisorias (Automático/Diferencial, Enchufes sanos, Sin cables a la vista y Señalética)', 'items_evaluados': '4.4.1 a 4.4.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.5', 'subcapitulo': 'Emergencias y Trauma (Vías escape, PEE, Panel UV, Tabla espinal, Inmovilizadores, Collar cervical, Botiquín y Extintores)', 'items_evaluados': '4.5.1 a 4.5.9 (9 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.6', 'subcapitulo': 'Elementos de Protección Personal en Terreno (Auditiva, Respiratoria, Ocular y Estado de conservación)', 'items_evaluados': '4.6.1 a 4.6.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.7', 'subcapitulo': 'Trabajos de Soldadura y Oxicorte (Careta/Cuero, Superficies, Biombo, Extintor, Máquina soldar y Ventilación)', 'items_evaluados': '4.7.1 a 4.7.6 (6 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.8', 'subcapitulo': 'Higiene Industrial (Información del riesgo ambiental y control eficaz en el punto)', 'items_evaluados': '4.8.1 a 4.8.2 (2 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.9', 'subcapitulo': 'Herramientas Eléctricas y Maquinaria Menor (Carcasas, Codificación color del mes, Betoneras y Mantención)', 'items_evaluados': '4.9.1 a 4.9.4 (4 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.10', 'subcapitulo': 'Maquinaria Mayor y Movimiento de Tierras (Alarma retroceso, Baliza, Protecciones transmisión y Reflectante)', 'items_evaluados': '4.10.1 a 4.10.3 (3 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.11', 'subcapitulo': 'Instalación de Faena DS N° 594 (Comedores, Excusados, Duchas, Casilleros Guardarropas y Lavatorios)', 'items_evaluados': '4.11.1 a 4.11.5 (5 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
+        {'codigo': '4.12', 'subcapitulo': 'Trabajo en Altura Física (Examen médico > 1,5 m vigente, Uso obligatorio de arnés SPDC y Capacitación)', 'items_evaluados': '4.12.1 a 4.12.3 (3 ítems)', 'cumplimiento_pct': 100.0, 'estado': 'Cumple [OK]'},
     ]
 
     calculadora_ds594_y_emergencia = {
@@ -755,19 +767,19 @@ def pdr(request, obra_id):
         'dotacion_masculina': dot_masculina,
         'dotacion_femenina': dot_femenina,
         'instalacion_faena_4_11': [
-            {'item': '4.11.1 Comedor de Faena (Mesas lavables, agua potable, refrigeración y calefacción)', 'exigido_ds594': '1 comedor habilitado (Art. 28 DS 594)', 'instalado_obra': '1 comedor operativo ✓', 'estado': 'Cumple'},
-            {'item': '4.11.2 Cantidad de Excusados con taza de WC (Separados Hombres / Mujeres)', 'exigido_ds594': f'{wc_req} WC Hombres + 1 WC Exclusivo Mujeres (Art. 23 DS 594)', 'instalado_obra': f'{wc_req + 1} unidades operativas ✓', 'estado': 'Cumple'},
-            {'item': '4.11.3 Cantidad de Duchas con Agua Fría y Caliente (Calefont / Termo)', 'exigido_ds594': f'{duchas_req} duchas exigidas para {dotacion_actual} personas', 'instalado_obra': f'{duchas_req} duchas operativas ✓', 'estado': 'Cumple'},
-            {'item': '4.11.4 Cantidad de Casilleros Guardarropas individuales', 'exigido_ds594': f'{dotacion_actual} casilleros (1 por trabajador — Art. 27 DS 594)', 'instalado_obra': f'{dotacion_actual} casilleros asignados ✓', 'estado': 'Cumple'},
-            {'item': '4.11.5 Cantidad de Lavatorios con jabón y secado', 'exigido_ds594': f'{lav_req} lavatorios mínimos exigidos', 'instalado_obra': f'{lav_req + 1} lavatorios operativos ✓', 'estado': 'Cumple'},
+            {'item': '4.11.1 Comedor de Faena (Mesas lavables, agua potable, refrigeración y calefacción)', 'exigido_ds594': '1 comedor habilitado (Art. 28 DS 594)', 'instalado_obra': '1 comedor operativo [OK]', 'estado': 'Cumple'},
+            {'item': '4.11.2 Cantidad de Excusados con taza de WC (Separados Hombres / Mujeres)', 'exigido_ds594': f'{wc_req} WC Hombres + 1 WC Exclusivo Mujeres (Art. 23 DS 594)', 'instalado_obra': f'{wc_req + 1} unidades operativas [OK]', 'estado': 'Cumple'},
+            {'item': '4.11.3 Cantidad de Duchas con Agua Fría y Caliente (Calefont / Termo)', 'exigido_ds594': f'{duchas_req} duchas exigidas para {dotacion_actual} personas', 'instalado_obra': f'{duchas_req} duchas operativas [OK]', 'estado': 'Cumple'},
+            {'item': '4.11.4 Cantidad de Casilleros Guardarropas individuales', 'exigido_ds594': f'{dotacion_actual} casilleros (1 por trabajador — Art. 27 DS 594)', 'instalado_obra': f'{dotacion_actual} casilleros asignados [OK]', 'estado': 'Cumple'},
+            {'item': '4.11.5 Cantidad de Lavatorios con jabón y secado', 'exigido_ds594': f'{lav_req} lavatorios mínimos exigidos', 'instalado_obra': f'{lav_req + 1} lavatorios operativos [OK]', 'estado': 'Cumple'},
         ],
         'estacion_emergencia_4_5': [
-            {'item': '4.5.4 Panel de Índice Diario de Radiación UV Solar', 'estado': 'Instalado y actualizado en acceso de faena ✓'},
-            {'item': '4.5.5 Tabla Espinal Rígida de Rescate con Correas (Spider)', 'estado': 'Operativa en Estación de Emergencia ✓'},
-            {'item': '4.5.6 Inmovilizadores Laterales de Cabeza', 'estado': 'Operativos junto a tabla espinal ✓'},
-            {'item': '4.5.7 Collar Cervical Ajustable Multi-Talla', 'estado': 'Disponible en botiquín / estación de rescate ✓'},
-            {'item': '4.5.8 Botiquín de Primeros Auxilios Equipado (Sin medicamentos orales)', 'estado': 'Verificado semanalmente ✓'},
-            {'item': '4.5.9 Extintores PQS ABC Certificados (Mínimo 2 en instalación + puntos críticos)', 'estado': '4 extintores vigentes con manómetro en verde ✓'},
+            {'item': '4.5.4 Panel de Índice Diario de Radiación UV Solar', 'estado': 'Instalado y actualizado en acceso de faena [OK]'},
+            {'item': '4.5.5 Tabla Espinal Rígida de Rescate con Correas (Spider)', 'estado': 'Operativa en Estación de Emergencia [OK]'},
+            {'item': '4.5.6 Inmovilizadores Laterales de Cabeza', 'estado': 'Operativos junto a tabla espinal [OK]'},
+            {'item': '4.5.7 Collar Cervical Ajustable Multi-Talla', 'estado': 'Disponible en botiquín / estación de rescate [OK]'},
+            {'item': '4.5.8 Botiquín de Primeros Auxilios Equipado (Sin medicamentos orales)', 'estado': 'Verificado semanalmente [OK]'},
+            {'item': '4.5.9 Extintores PQS ABC Certificados (Mínimo 2 en instalación + puntos críticos)', 'estado': '4 extintores vigentes con manómetro en verde [OK]'},
         ],
     }
 
@@ -906,10 +918,10 @@ def avance(request, obra_id):
     }
 
     hitos_regulatorios_sec_fechas = [
-        {'codigo': 'SEC-01', 'hito': 'Montaje e Instalación de Estanques Subterráneos Combustible', 'entidad': 'Mandante / ITO', 'fecha_programada': '2026-04-23', 'fecha_real': '2026-04-23', 'estado': 'Aprobado ✓'},
-        {'codigo': 'SEC-02', 'hito': 'Prueba de Hermeticidad de Líneas y Material Compactado (1ª Etapa)', 'entidad': 'Laboratorio / ITO', 'fecha_programada': '2026-05-17', 'fecha_real': '2026-05-17', 'estado': 'Aprobado ✓'},
+        {'codigo': 'SEC-01', 'hito': 'Montaje e Instalación de Estanques Subterráneos Combustible', 'entidad': 'Mandante / ITO', 'fecha_programada': '2026-04-23', 'fecha_real': '2026-04-23', 'estado': 'Aprobado [OK]'},
+        {'codigo': 'SEC-02', 'hito': 'Prueba de Hermeticidad de Líneas y Material Compactado (1ª Etapa)', 'entidad': 'Laboratorio / ITO', 'fecha_programada': '2026-05-17', 'fecha_real': '2026-05-17', 'estado': 'Aprobado [OK]'},
         {'codigo': 'SEC-03', 'hito': 'Ingreso Certificación Eléctrica TE1 — 1ª Etapa (SEC)', 'entidad': 'SEC (Superintendencia Electricidad y Combustibles)', 'fecha_programada': '2026-06-25', 'fecha_real': '2026-06-28', 'estado': 'Ingresado OK'},
-        {'codigo': 'SEC-04', 'hito': 'Aprobación Certificación Eléctrica Definitiva TE1 (SEC)', 'entidad': 'SEC', 'fecha_programada': '2026-07-08', 'fecha_real': '2026-07-10', 'estado': 'Aprobado ✓'},
+        {'codigo': 'SEC-04', 'hito': 'Aprobación Certificación Eléctrica Definitiva TE1 (SEC)', 'entidad': 'SEC', 'fecha_programada': '2026-07-08', 'fecha_real': '2026-07-10', 'estado': 'Aprobado [OK]'},
         {'codigo': 'SEC-05', 'hito': 'Ingreso y Aprobación Certificación de Combustibles TC4 / TC6 (SEC)', 'entidad': 'SEC / Mandante', 'fecha_programada': '2026-08-17', 'fecha_real': 'En trámite final', 'estado': 'En revisión SEC'},
         {'codigo': 'SEC-06', 'hito': 'Recepción Provisoria de Obra y Entrega Comercial EDS', 'entidad': 'ITO MARTHEL / Mandante', 'fecha_programada': '2026-09-30', 'fecha_real': 'Programado', 'estado': 'Hito Final'},
     ]

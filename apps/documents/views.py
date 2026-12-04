@@ -1,5 +1,7 @@
 """Endpoints JSON para catálogo y requisitos, sin contenido de archivos."""
 import json
+import logging
+import time
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
@@ -8,6 +10,9 @@ from apps.authorization.models import Empresa, EmpresaObra, RegistroAuditoria
 from apps.authorization.permissions import authorized_obra_ids, has_any_obra_permission, has_permission
 from intranet.models import AsignacionTrabajadorObra, Cargo
 from .models import TipoDocumento, RequisitoDocumental
+
+logger = logging.getLogger(__name__)
+_ULTIMA_SINCRONIZACION_ALERTAS = {}
 
 
 def _response_error(message, code=400):
@@ -824,10 +829,20 @@ def alertas_vencimiento(request, empresa_id):
 
     if request.method == 'POST':
         resumen = sincronizar_alertas_vencimiento(empresa_id=empresa_id, actor=request.user)
+        _ULTIMA_SINCRONIZACION_ALERTAS[str(empresa_id)] = time.time()
         return JsonResponse(resumen)
 
-    # Sincronización ligera al consultar
-    sincronizar_alertas_vencimiento(empresa_id=empresa_id, actor=None)
+    # Sincronizacion periodica ligera al consultar (maximo cada 120 segundos)
+    ahora = time.time()
+    forzar_sync = request.GET.get('sync') == '1'
+    ultimo_sync = _ULTIMA_SINCRONIZACION_ALERTAS.get(str(empresa_id), 0)
+    if forzar_sync or (ahora - ultimo_sync > 120):
+        try:
+            sincronizar_alertas_vencimiento(empresa_id=empresa_id, actor=None)
+            _ULTIMA_SINCRONIZACION_ALERTAS[str(empresa_id)] = ahora
+        except Exception as err:
+            logger.warning("Sincronizacion de alertas en GET omitida por concurrencia: %s", err)
+
     qs = AlertaVencimiento.objects.filter(empresa_id=empresa_id).select_related('obra')
     scope_docs = authorized_obra_ids(user=request.user, permission='documentos.ver', empresa_id=empresa_id)
     scope_alert = authorized_obra_ids(user=request.user, permission='alertas.ver', empresa_id=empresa_id)

@@ -18,6 +18,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 from datetime import timezone as dt_timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,17 +38,20 @@ from apps.authorization.models import (
     RolPermiso,
 )
 from apps.documents.models import (
+    AnexoContrato,
     ArchivoDocumentoEmpresa,
     ArchivoDocumentoEquipo,
     ArchivoDocumentoTrabajador,
     AsignacionEquipoObra,
     CapacitacionTrabajador,
     CategoriaEPP,
+    ContratoTrabajo,
     DocumentoEmpresa,
     DocumentoEquipo,
     DocumentoTrabajador,
     EntregaEPP,
     Equipo,
+    FiniquitoTrabajador,
     RevisionDocumentoEmpresa,
     RevisionDocumentoEquipo,
     RevisionDocumentoTrabajador,
@@ -83,38 +87,119 @@ def _camel_to_snake_values(model, row):
     return result
 
 
-def ensure_company_base_roles(empresa):
-    permisos_activos = list(Permiso.objects.filter(activo=True))
-    rol_admin, _ = Rol.objects.get_or_create(
-        empresa=empresa,
-        codigo="administrador_general",
-        defaults={
-            "nombre": "Administrador General",
-            "descripcion": "Acceso administrativo y operacional completo en la empresa.",
-            "activo": True,
-            "protegido": True,
-        },
-    )
-    existentes = set(rol_admin.permisos_asignados.values_list("permiso_id", flat=True))
-    nuevos = [RolPermiso(rol=rol_admin, permiso=p) for p in permisos_activos if p.pk not in existentes]
-    if nuevos:
-        RolPermiso.objects.bulk_create(nuevos)
+ROLES_CONFIG = [
+    (
+        "administrador_general",
+        "Administrador General",
+        "Acceso administrativo y operacional completo en la empresa.",
+        True,
+        None,
+    ),
+    (
+        "prevencionista",
+        "Prevencionista de Riesgos (PDR)",
+        "Gestion documental, capacitaciones, EPP, checklists, incidentes y cumplimiento DS 44.",
+        False,
+        [
+            "pdr.ver", "pdr.editar", "pdr.aprobar",
+            "documentos.ver", "documentos.crear", "documentos.editar", "documentos.descargar", "documentos.aprobar",
+            "capacitaciones.ver", "capacitaciones.crear", "capacitaciones.editar", "capacitaciones.evaluar",
+            "epp.ver", "epp.crear", "epp.editar",
+            "equipos.ver", "equipos.crear", "equipos.editar",
+            "alertas.ver", "alertas.configurar",
+            "informes.ver", "informes.descargar",
+            "resumen.ver", "obras.ver", "empleados.ver", "fotos.ver", "fotos.crear",
+        ],
+    ),
+    (
+        "administrador_obra",
+        "Jefe / Administrador de Obra",
+        "Supervision integral de obra, avance fisico (Curva S), personal, EDP, RDI e informes.",
+        False,
+        [
+            "resumen.ver", "obras.ver", "obras.editar",
+            "avance.ver", "avance.editar",
+            "edp.ver", "edp.editar",
+            "adicionales.ver", "adicionales.editar",
+            "rdi.ver", "rdi.editar",
+            "fotos.ver", "fotos.crear", "fotos.eliminar",
+            "informes.ver", "informes.crear", "informes.editar", "informes.descargar",
+            "empleados.ver", "documentos.ver", "documentos.descargar",
+            "equipos.ver", "alertas.ver",
+        ],
+    ),
+    (
+        "gestion_personas",
+        "Gestion de Personas (RRHH)",
+        "Contratacion laboral, remuneraciones, carpetas Hombre Nuevo, induccion y ciclo de vida.",
+        False,
+        [
+            "resumen.ver", "obras.ver",
+            "empleados.ver", "empleados.ver_sensibles", "empleados.crear", "empleados.editar", "empleados.exportar", "empleados.desactivar",
+            "documentos.ver", "documentos.ver_sensibles", "documentos.crear", "documentos.editar", "documentos.descargar", "documentos.aprobar",
+            "capacitaciones.ver", "epp.ver", "alertas.ver",
+        ],
+    ),
+    (
+        "supervisor_terreno",
+        "Supervisor / Porteria Terreno",
+        "Consulta rapida en terreno (RF-15), escaneo QR Hombre Nuevo, checklists de equipos (RF-12).",
+        False,
+        [
+            "resumen.ver", "obras.ver",
+            "empleados.ver",
+            "documentos.ver",
+            "equipos.ver",
+            "epp.ver",
+            "fotos.ver", "fotos.crear",
+        ],
+    ),
+    (
+        "auditor_consulta",
+        "Auditor de Cumplimiento / Fiscalizador",
+        "Consulta de expedientes, matrices preventivas, dossier FUF y registros de auditoria sin edicion.",
+        False,
+        [
+            "resumen.ver", "obras.ver",
+            "documentos.ver", "documentos.descargar",
+            "pdr.ver",
+            "capacitaciones.ver",
+            "epp.ver",
+            "equipos.ver",
+            "alertas.ver",
+            "informes.ver", "informes.descargar",
+            "auditoria.ver",
+            "empleados.ver",
+        ],
+    ),
+]
 
-    roles_operativos = [
-        ("prevencionista", "Prevencionista de Riesgos (PDR)", "Gestión documental, capacitaciones, EPP, checklists y cumplimiento DS 44."),
-        ("administrador_obra", "Jefe / Administrador de Obra", "Supervisión integral de obra, avance físico, personal y cumplimiento."),
-        ("supervisor_terreno", "Supervisor / Portería Terreno", "Consulta rápida en terreno, escáner QR, checklists e informes operacionales."),
-    ]
-    for cod, nom, desc in roles_operativos:
-        rol_op, _ = Rol.objects.get_or_create(
+
+def ensure_company_base_roles(empresa):
+    permisos_map = {p.codigo: p for p in Permiso.objects.filter(activo=True)}
+    for cod, nom, desc, protegido, codigos_perms in ROLES_CONFIG:
+        rol_obj, _ = Rol.objects.get_or_create(
             empresa=empresa,
             codigo=cod,
-            defaults={"nombre": nom, "descripcion": desc, "activo": True, "protegido": False},
+            defaults={"nombre": nom, "descripcion": desc, "activo": True, "protegido": protegido},
         )
-        ex_op = set(rol_op.permisos_asignados.values_list("permiso_id", flat=True))
-        nuevos_op = [RolPermiso(rol=rol_op, permiso=p) for p in permisos_activos if p.pk not in ex_op]
-        if nuevos_op:
-            RolPermiso.objects.bulk_create(nuevos_op)
+        rol_obj.nombre = nom
+        rol_obj.descripcion = desc
+        rol_obj.protegido = protegido
+        rol_obj.activo = True
+        rol_obj.save()
+
+        if codigos_perms is None:
+            target_perms = list(permisos_map.values())
+        else:
+            target_perms = [permisos_map[c] for c in codigos_perms if c in permisos_map]
+
+        target_pks = {p.pk for p in target_perms}
+        RolPermiso.objects.filter(rol=rol_obj).exclude(permiso_id__in=target_pks).delete()
+        existentes = set(rol_obj.permisos_asignados.values_list("permiso_id", flat=True))
+        nuevos = [RolPermiso(rol=rol_obj, permiso=p) for p in target_perms if p.pk not in existentes]
+        if nuevos:
+            RolPermiso.objects.bulk_create(nuevos)
 
 
 class Command(BaseCommand):
@@ -140,14 +225,15 @@ class Command(BaseCommand):
 
             # 2. Usuarios de demostración por perfil
             usuarios_cfg = [
-                ("admin@tocal.cl", "Administrador General TOCAL", "gerencia", True, "administrador_general"),
-                ("anilo@tocal.cl", "Alejandro Nilo (Jefe Prevención PDR)", "experto_pdr", False, "prevencionista"),
-                ("gcastillo@tocal.cl", "Gonzalo Castillo (Gerente de Proyectos)", "admin_obra", False, "administrador_obra"),
-                ("igajardo@tocal.cl", "Iván Gajardo (Gestión de Personas)", "admin_obra", False, "administrador_obra"),
-                ("porteria@tocal.cl", "Supervisor Terreno / Portería", "lectura", False, "supervisor_terreno"),
+                ("admin@tocal.cl", "Administrador General TOCAL", "gerencia", True, "administrador_general", "global"),
+                ("anilo@tocal.cl", "Alejandro Nilo (Jefe Prevención PDR)", "experto_pdr", False, "prevencionista", "global"),
+                ("gcastillo@tocal.cl", "Gonzalo Castillo (Gerente de Proyectos)", "admin_obra", False, "administrador_obra", "angol_linares"),
+                ("igajardo@tocal.cl", "Iván Gajardo (Gestión de Personas)", "admin_obra", False, "gestion_personas", "global"),
+                ("porteria@tocal.cl", "Supervisor Terreno / Portería", "lectura", False, "supervisor_terreno", "angol"),
+                ("auditor@tocal.cl", "Auditor Externo / Mutualidad", "lectura", False, "auditor_consulta", "global"),
             ]
             users_map = {}
-            for email, name, rol_base, is_super, rol_rbac_cod in usuarios_cfg:
+            for email, name, rol_base, is_super, _rol_rbac_cod, _scope in usuarios_cfg:
                 u, _ = m.User.objects.get_or_create(
                     email=email,
                     defaults={
@@ -169,16 +255,9 @@ class Command(BaseCommand):
                 u.save()
                 users_map[email] = u
 
-                memb, _ = MembresiaEmpresa.objects.get_or_create(
+                MembresiaEmpresa.objects.get_or_create(
                     empresa=empresa, usuario=u, defaults={"activa": True}
                 )
-                rol_obj = Rol.objects.filter(empresa=empresa, codigo=rol_rbac_cod).first()
-                if not rol_obj:
-                    rol_obj = Rol.objects.filter(empresa=empresa, codigo="administrador_general").first()
-                if rol_obj:
-                    AsignacionRol.objects.get_or_create(
-                        membresia=memb, rol=rol_obj, empresa_obra=None, defaults={"activa": True}
-                    )
 
             # Garantizar que jimmygallardo04@gmail.com también tenga membresía activa y rol admin
             jimmy = m.User.objects.filter(email="jimmygallardo04@gmail.com").first()
@@ -195,6 +274,7 @@ class Command(BaseCommand):
             admin_user = users_map["admin@tocal.cl"]
             pdr_user = users_map["anilo@tocal.cl"]
             obra_user = users_map["gcastillo@tocal.cl"]
+            hr_user = users_map["igajardo@tocal.cl"]
 
             # 3. Obras de demostración (Angol + Linares + Santiago)
             seed_dir = settings.BASE_DIR.parent / "Tocal-intranet" / "seed-assets"
@@ -322,8 +402,34 @@ class Command(BaseCommand):
 
             for ob in m.Obra.objects.all():
                 EmpresaObra.objects.get_or_create(empresa=empresa, obra=ob)
-                for u_obj in users_map.values():
-                    m.ObraUsuario.objects.get_or_create(obra=ob, user=u_obj)
+
+            eo_angol = EmpresaObra.objects.filter(empresa=empresa, obra=obra_angol).first()
+            eo_linares = EmpresaObra.objects.filter(empresa=empresa, obra=obra_linares).first()
+            eo_santiago = EmpresaObra.objects.filter(empresa=empresa, obra=obra_santiago).first()
+
+            # Configurar AsignacionRol y ObraUsuario respetando el alcance (scope) de cada usuario
+            for email, _name, _rol_base, _is_super, rol_cod, scope in usuarios_cfg:
+                u_obj = users_map[email]
+                memb = MembresiaEmpresa.objects.get(empresa=empresa, usuario=u_obj)
+                rol_obj = Rol.objects.get(empresa=empresa, codigo=rol_cod)
+                AsignacionRol.objects.filter(membresia=memb).delete()
+                m.ObraUsuario.objects.filter(user=u_obj).delete()
+
+                if scope == "global":
+                    AsignacionRol.objects.create(membresia=memb, rol=rol_obj, empresa_obra=None, activa=True)
+                    for ob in m.Obra.objects.all():
+                        m.ObraUsuario.objects.get_or_create(obra=ob, user=u_obj)
+                elif scope == "angol_linares":
+                    if eo_angol:
+                        AsignacionRol.objects.create(membresia=memb, rol=rol_obj, empresa_obra=eo_angol, activa=True)
+                        m.ObraUsuario.objects.get_or_create(obra=obra_angol, user=u_obj)
+                    if eo_linares:
+                        AsignacionRol.objects.create(membresia=memb, rol=rol_obj, empresa_obra=eo_linares, activa=True)
+                        m.ObraUsuario.objects.get_or_create(obra=obra_linares, user=u_obj)
+                elif scope == "angol":
+                    if eo_angol:
+                        AsignacionRol.objects.create(membresia=memb, rol=rol_obj, empresa_obra=eo_angol, activa=True)
+                        m.ObraUsuario.objects.get_or_create(obra=obra_angol, user=u_obj)
 
             # Asegurar catálogo de ChecklistItem de Prevención desde angol.json
             if (seed_dir / "angol.json").exists():
@@ -798,6 +904,7 @@ class Command(BaseCommand):
                 ("Matías Alejandro", "Venegas", "Saavedra", "22.345.678-2", "jornal-ayudante", obra_santiago, "rojo_vencido", None),
             ]
 
+            trabajadores_instancias = {}
             for nombres, ap_pat, ap_mat, rut, cargo_cod, obra_dest, modo, user_email in nomina_demo:
                 w, _ = m.Trabajador.objects.get_or_create(
                     empresa=empresa,
@@ -811,6 +918,7 @@ class Command(BaseCommand):
                     },
                 )
                 cargo_obj = cargos_map.get(cargo_cod) or next(iter(cargos_map.values()))
+                trabajadores_instancias[rut] = (w, cargo_obj, obra_dest, modo)
                 m.AsignacionTrabajadorObra.objects.get_or_create(
                     empresa=empresa,
                     trabajador=w,
@@ -921,6 +1029,251 @@ class Command(BaseCommand):
                             "entregado_por": pdr_user,
                         },
                     )
+
+            # 7.1. Contratos Laborales, Anexos y Finiquitos (Gestion de Personas y Expediente Hombre Nuevo)
+            remuneraciones_cargo = {
+                "jefe-prevencion-riesgos": (1700000, 195000, 75000, 75000, 1850000, "indefinido"),
+                "administrador-obra": (2200000, 195000, 80000, 80000, 2350000, "indefinido"),
+                "jefe-oficina-tecnica": (1600000, 195000, 75000, 75000, 1750000, "indefinido"),
+                "jefe-terreno": (1500000, 195000, 75000, 75000, 1650000, "indefinido"),
+                "supervisor-calidad": (1250000, 195000, 70000, 70000, 1400000, "por_obra"),
+                "prevencionista-obra": (1100000, 195000, 70000, 70000, 1250000, "por_obra"),
+                "capataz": (980000, 195000, 65000, 65000, 1100000, "por_obra"),
+                "topografo": (1050000, 195000, 65000, 65000, 1180000, "por_obra"),
+                "administrativo-obras": (820000, 195000, 60000, 60000, 930000, "plazo_fijo"),
+                "bodeguero": (720000, 180000, 60000, 60000, 820000, "por_obra"),
+                "trazador": (850000, 195000, 65000, 65000, 960000, "por_obra"),
+                "operador-maquinaria": (950000, 195000, 70000, 70000, 1080000, "por_obra"),
+                "conductor-obra": (800000, 195000, 65000, 65000, 910000, "por_obra"),
+                "maestro-primera": (850000, 195000, 65000, 65000, 960000, "por_obra"),
+                "carpintero": (850000, 195000, 65000, 65000, 960000, "por_obra"),
+                "albanil": (830000, 195000, 65000, 65000, 940000, "por_obra"),
+                "soldador": (920000, 195000, 65000, 65000, 1040000, "por_obra"),
+                "electrico-mantencion": (880000, 195000, 65000, 65000, 990000, "plazo_fijo"),
+                "maestro-segunda": (720000, 180000, 60000, 60000, 820000, "por_obra"),
+                "jornal-ayudante": (580000, 145000, 55000, 55000, 660000, "por_obra"),
+            }
+
+            afps = ["AFP Capital", "AFP Habitat", "AFP Cuprum", "AFP Modelo", "AFP Provida", "AFP Uno"]
+            saludes = ["FONASA Tramo B", "FONASA Tramo C", "FONASA Tramo D", "Isapre Consalud", "Isapre Colmena"]
+            tallas_zap = ["41", "42", "43", "44"]
+            tallas_cam = ["M", "L", "XL"]
+            tallas_pant = ["44", "46", "48", "50"]
+
+            contratos_vigentes = {}
+            for idx_w, (rut, (w, c_obj, ob_dest, modo)) in enumerate(trabajadores_instancias.items()):
+                remun = remuneraciones_cargo.get(c_obj.codigo, (750000, 187500, 60000, 60000, 850000, "por_obra"))
+                s_base, s_grat, s_col, s_mov, s_liq, tipo_c = remun
+
+                f_ingreso = hoy - timedelta(days=90 + (idx_w % 30))
+                f_venc = None
+                if tipo_c == "plazo_fijo":
+                    f_venc = hoy + timedelta(days=60)
+                elif tipo_c == "por_obra":
+                    f_venc = hoy + timedelta(days=180)
+
+                estado_c = "vigente"
+                f_firma_t = f_ingreso + timedelta(days=3)
+                f_firma_e = f_ingreso + timedelta(days=2)
+                f_dt = f_ingreso + timedelta(days=10)
+
+                alerta_indef = False
+                alerta_txt = ""
+
+                # Caso particular 1: Diego Caceres (firmado reciente sin DT)
+                if w.rut == "20.123.456-2":
+                    estado_c = "firmado"
+                    f_dt = None
+                # Caso particular 2: Matias Venegas (borrador en elaboracion)
+                elif w.rut == "22.345.678-2":
+                    estado_c = "borrador"
+                    f_firma_t = None
+                    f_firma_e = None
+                    f_dt = None
+                # Caso particular 3: Sebastian Riquelme (Alerta legal Art. 159 N 4 plazo fijo reiterado)
+                elif w.rut == "18.333.444-1":
+                    tipo_c = "plazo_fijo"
+                    f_venc = hoy + timedelta(days=15)
+                    alerta_indef = True
+                    alerta_txt = "El trabajador ha completado dos renovaciones sucesivas a plazo fijo en la empresa. Conforme al Art. 159 N 4 del Codigo del Trabajo, el contrato se convierte legalmente en indefinido."
+
+                ct, _ = ContratoTrabajo.objects.get_or_create(
+                    empresa=empresa,
+                    trabajador=w,
+                    obra=ob_dest,
+                    cargo=c_obj,
+                    fecha_ingreso=f_ingreso,
+                    defaults={
+                        "cargo_nombre": c_obj.nombre,
+                        "obra_nombre": ob_dest.nombre,
+                        "tipo_contrato": tipo_c,
+                        "tipo_contrato_original": tipo_c,
+                        "fecha_vencimiento": f_venc,
+                        "fecha_firma_trabajador": f_firma_t,
+                        "fecha_firma_empleador": f_firma_e,
+                        "fecha_registro_dt": f_dt,
+                        "estado": estado_c,
+                        "sueldo_base_clp": s_base,
+                        "gratificacion_mensual_clp": s_grat,
+                        "colacion_clp": s_col,
+                        "movilizacion_clp": s_mov,
+                        "sueldo_liquido_pactado_clp": s_liq,
+                        "jornada": "44 horas semanales de Lunes a Viernes",
+                        "afp": afps[idx_w % len(afps)],
+                        "salud": saludes[idx_w % len(saludes)],
+                        "emergencia_nombre": f"Familiar {w.apellido_paterno}",
+                        "emergencia_parentesco": "Conyuge / Familiar directo",
+                        "emergencia_telefono": f"+56 9 8765 {1000 + idx_w}",
+                        "banco": "BancoEstado",
+                        "tipo_cuenta": "CuentaRUT / Vista",
+                        "numero_cuenta": w.rut.replace(".", "").replace("-", ""),
+                        "talla_calzado": tallas_zap[idx_w % len(tallas_zap)],
+                        "talla_camisa_geologo": tallas_cam[idx_w % len(tallas_cam)],
+                        "talla_pantalon": tallas_pant[idx_w % len(tallas_pant)],
+                        "talla_guantes": "L (9)",
+                        "creditos_caja_compensacion": "NO",
+                        "paz_y_salvo_bodega": True,
+                        "elegible_recontratacion": True,
+                        "alerta_indefinido": alerta_indef,
+                        "alerta_legal_texto": alerta_txt,
+                        "escriturado_en_plazo": True,
+                        "registrado_dt_en_plazo": True if f_dt else False,
+                        "creado_por": hr_user,
+                    },
+                )
+                contratos_vigentes[w.rut] = ct
+
+            # 7.2. Contratos Historicos y Finiquitos Formales (14 trabajadores con historial)
+            # Demuestra transiciones laborales, promociones de cargo y cierre de finiquitos
+            historicos_cfg = [
+                # (RUT, cargo_antiguo_cod, obra_antigua, f_ini, f_fin, causal_cod, causal_txt, feriado_prop, indem_21122, indem_serv, indem_aviso, total_liq)
+                ("11.111.111-1", "maestro-segunda", obra_linares, date(2025, 1, 10), date(2025, 8, 31), "art_159_5", "Conclusion del trabajo o faena de enfierradura y fundaciones.", 290000, 380000, 0, 0, 670000),
+                ("12.345.678-5", "jornal-ayudante", obra_angol, date(2024, 6, 1), date(2024, 12, 15), "art_159_5", "Termino de etapa de excavaciones preliminares.", 210000, 265000, 0, 0, 475000),
+                ("15.432.198-K", "conductor-obra", obra_linares, date(2024, 3, 1), date(2025, 1, 20), "art_159_5", "Termino de fase de transporte de maquinaria pesada.", 340000, 420000, 0, 0, 760000),
+                ("19.283.746-3", "jornal-ayudante", obra_santiago, date(2024, 8, 1), date(2025, 2, 28), "art_159_5", "Finalizacion de faenas preliminares y cierre perimetral.", 225000, 275000, 0, 0, 500000),
+                ("14.253.647-4", "maestro-primera", obra_santiago, date(2024, 4, 15), date(2025, 3, 31), "art_159_5", "Termino de obra gruesa en galpones industriales.", 380000, 480000, 0, 0, 860000),
+                ("19.666.777-6", "jornal-ayudante", obra_angol, date(2025, 2, 1), date(2025, 7, 31), "art_159_2", "Renuncia voluntaria del trabajador por motivos personales.", 195000, 0, 0, 0, 195000),
+                ("15.777.888-9", "carpintero", obra_angol, date(2024, 9, 1), date(2025, 4, 30), "art_159_5", "Termino de obra de moldajes para estanques.", 310000, 390000, 0, 0, 700000),
+                ("16.888.999-2", "albanil", obra_linares, date(2025, 1, 15), date(2025, 6, 30), "art_159_5", "Termino de canalizaciones y obras de arte.", 240000, 280000, 0, 0, 520000),
+                ("17.444.555-9", "soldador", obra_linares, date(2024, 10, 1), date(2025, 5, 15), "art_159_5", "Finalizacion de estructuras y defensas metalicas camineras.", 330000, 410000, 0, 0, 740000),
+                ("11.222.333-9", "prevencionista-obra", obra_angol, date(2024, 11, 1), date(2025, 6, 15), "art_161_1", "Necesidades de la empresa por reestructuracion operacional de faena.", 380000, 0, 0, 1100000, 1480000),
+                ("16.543.210-9", "trazador", obra_santiago, date(2024, 5, 1), date(2024, 12, 31), "art_159_5", "Termino de trazado estructural y replanteo de fundaciones.", 315000, 395000, 0, 0, 710000),
+                ("13.579.246-0", "jornal-ayudante", obra_linares, date(2024, 7, 1), date(2025, 1, 31), "art_159_5", "Conclusion de tareas de recepcion y acopio de materiales.", 215000, 270000, 0, 0, 485000),
+                ("12.111.222-1", "jefe-terreno", obra_santiago, date(2024, 1, 15), date(2024, 12, 31), "art_159_5", "Finalizacion de fase 1 de parque logistico.", 650000, 850000, 0, 0, 1500000),
+                ("14.555.666-K", "capataz", obra_linares, date(2024, 8, 1), date(2025, 3, 31), "art_159_5", "Termino de movimiento de tierras y compactacion de terraplenes.", 360000, 450000, 0, 0, 810000),
+            ]
+
+            for rut_h, c_ant_cod, ob_ant, f_ini, f_fin, caus_cod, caus_txt, fer_prop, ind_faena, ind_serv, ind_aviso, tot_liq in historicos_cfg:
+                trab_tuple = trabajadores_instancias.get(rut_h)
+                if not trab_tuple:
+                    continue
+                w_h = trab_tuple[0]
+                c_ant_obj = cargos_map.get(c_ant_cod) or trab_tuple[1]
+                remun_h = remuneraciones_cargo.get(c_ant_cod, (700000, 175000, 55000, 55000, 800000, "por_obra"))
+                s_base_h, s_grat_h, s_col_h, s_mov_h, s_liq_h, _ = remun_h
+                dias_trab = (f_fin - f_ini).days
+
+                c_hist, _ = ContratoTrabajo.objects.get_or_create(
+                    empresa=empresa,
+                    trabajador=w_h,
+                    obra=ob_ant,
+                    cargo=c_ant_obj,
+                    fecha_ingreso=f_ini,
+                    defaults={
+                        "cargo_nombre": c_ant_obj.nombre,
+                        "obra_nombre": ob_ant.nombre,
+                        "tipo_contrato": "por_obra",
+                        "tipo_contrato_original": "por_obra",
+                        "fecha_vencimiento": f_fin,
+                        "fecha_firma_trabajador": f_ini + timedelta(days=2),
+                        "fecha_firma_empleador": f_ini + timedelta(days=1),
+                        "fecha_registro_dt": f_ini + timedelta(days=8),
+                        "estado": "finiquitado",
+                        "sueldo_base_clp": s_base_h,
+                        "gratificacion_mensual_clp": s_grat_h,
+                        "colacion_clp": s_col_h,
+                        "movilizacion_clp": s_mov_h,
+                        "sueldo_liquido_pactado_clp": s_liq_h,
+                        "jornada": "44 horas semanales de Lunes a Viernes",
+                        "afp": "AFP Habitat",
+                        "salud": "FONASA Tramo B",
+                        "emergencia_nombre": f"Contacto {w_h.apellido_paterno}",
+                        "emergencia_parentesco": "Familiar",
+                        "emergencia_telefono": "+56 9 7654 3210",
+                        "banco": "BancoEstado",
+                        "tipo_cuenta": "CuentaRUT / Vista",
+                        "numero_cuenta": w_h.rut.replace(".", "").replace("-", ""),
+                        "talla_calzado": "42",
+                        "talla_camisa_geologo": "L",
+                        "talla_pantalon": "46",
+                        "talla_guantes": "L (9)",
+                        "creditos_caja_compensacion": "NO",
+                        "paz_y_salvo_bodega": True,
+                        "elegible_recontratacion": True,
+                        "alerta_indefinido": False,
+                        "alerta_legal_texto": "",
+                        "escriturado_en_plazo": True,
+                        "registrado_dt_en_plazo": True,
+                        "creado_por": hr_user,
+                    },
+                )
+
+                FiniquitoTrabajador.objects.get_or_create(
+                    empresa=empresa,
+                    contrato=c_hist,
+                    trabajador=w_h,
+                    defaults={
+                        "obra": ob_ant,
+                        "cargo": c_ant_obj.nombre,
+                        "causal_codigo": caus_cod,
+                        "causal_texto": caus_txt,
+                        "fecha_inicio": f_ini,
+                        "fecha_termino": f_fin,
+                        "dias_trabajados": dias_trab,
+                        "dias_habiles_feriado_prop": Decimal(str(round(dias_trab * 15.0 / 365.0, 2))),
+                        "monto_feriado_proporcional_clp": fer_prop,
+                        "monto_indemnizacion_ley21122_clp": ind_faena,
+                        "monto_indemnizacion_anios_servicio_clp": ind_serv,
+                        "monto_indemnizacion_aviso_previo_clp": ind_aviso,
+                        "remuneracion_pendiente_dias_clp": 0,
+                        "descuentos_anticipos_clp": 0,
+                        "total_haberes_clp": fer_prop + ind_faena + ind_serv + ind_aviso,
+                        "total_descuentos_clp": 0,
+                        "total_liquido_pagar_clp": tot_liq,
+                        "estado": "ratificado",
+                        "emitido_por": hr_user,
+                        "fecha_pago_disposicion": f_fin + timedelta(days=5),
+                        "fecha_ratificacion_finiquito": f_fin + timedelta(days=8),
+                        "fecha_registro_dt": f_fin + timedelta(days=10),
+                    },
+                )
+
+            # 7.3. Anexos de Contrato Formales
+            anexos_cfg = [
+                ("11.111.111-1", 1, "prorroga", "Prorroga de plazo de faena por ampliacion de obras civiles en sector Canopy hasta el 31 de diciembre de 2026.", hoy - timedelta(days=20), hoy + timedelta(days=120)),
+                ("17.890.123-2", 1, "modificacion_remuneracion", "Actualizacion salarial: se incrementa bono de responsabilidad operacional y coordinacion de subcontratos a $150.000 liquidos.", hoy - timedelta(days=40), None),
+                ("15.432.198-K", 1, "asignacion_equipo", "Asignacion formal de Retroexcavadora CAT 416F2 y Camion Pluma Hiab con bono mensual de operador calificado.", hoy - timedelta(days=35), None),
+                ("18.333.444-1", 1, "prorroga", "Primera prorroga a plazo fijo por 90 dias para ejecucion de canalizaciones subterraneas y fuerza.", hoy - timedelta(days=100), hoy - timedelta(days=10)),
+                ("18.333.444-1", 2, "prorroga", "Segunda prorroga a plazo fijo por 60 dias para conexion de tableros. Nota legal: Conforme al Art. 159 N 4 del Codigo del Trabajo, el contrato deviene legalmente en indefinido.", hoy - timedelta(days=10), hoy + timedelta(days=50)),
+                ("21.234.567-9", 1, "jornada_faena", "Pacto de jornada en turno especial 5x2 con viatico de movilizacion y colacion en terreno para faena Centro Logistico.", hoy - timedelta(days=15), None),
+            ]
+            for rut_anx, num_anx, tipo_anx, glosa_anx, f_anx, f_nvenc in anexos_cfg:
+                ct_target = contratos_vigentes.get(rut_anx)
+                if not ct_target:
+                    continue
+                AnexoContrato.objects.get_or_create(
+                    contrato=ct_target,
+                    numero=num_anx,
+                    defaults={
+                        "tipo_anexo": tipo_anx,
+                        "glosa": glosa_anx,
+                        "fecha_anexo": f_anx,
+                        "nuevo_vencimiento": f_nvenc,
+                        "fecha_firma_trabajador": f_anx + timedelta(days=2),
+                        "fecha_registro_dt": f_anx + timedelta(days=5),
+                        "firmado": True,
+                    },
+                )
 
             # 8. Flota de Equipos y Maquinaria (RF-11) — 8 equipos distribuidos en las obras
             flota_demo = [
@@ -1091,7 +1444,7 @@ class Command(BaseCommand):
                     estado="revision",
                 )
 
-            # 11. Sincronizar motor de alertas de vencimiento (Campana 🔔)
+            # 11. Sincronizar motor de alertas de vencimiento (Campana de Alertas)
             alertas_res = sincronizar_alertas_vencimiento(empresa_id=empresa.pk, hoy=hoy, actor=pdr_user)
 
         self.stdout.write(

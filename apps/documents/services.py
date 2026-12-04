@@ -1,7 +1,10 @@
 """Servicios de cálculo de cumplimiento documental y alertas de vencimiento (Etapas 4, 5 y 6)."""
+import logging
 from datetime import date
-from django.db import models, transaction
+from django.db import OperationalError, models, transaction
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 from apps.authorization.models import Empresa, EmpresaObra, RegistroAuditoria
 from intranet.models import AsignacionTrabajadorObra, ChecklistEvaluacion, Trabajador
@@ -331,67 +334,71 @@ def sincronizar_alertas_vencimiento(empresa_id=None, hoy=None, actor=None):
             else:
                 return
 
-            with transaction.atomic():
-                alerta, created = AlertaVencimiento.objects.update_or_create(
+            alerta, created = AlertaVencimiento.objects.update_or_create(
+                empresa=empresa,
+                entidad_tipo=entidad_tipo,
+                documento_id=str(doc.pk),
+                nivel=nivel,
+                umbral_dias=umbral,
+                fecha_vencimiento=doc.fecha_vencimiento,
+                defaults={
+                    "obra": obra,
+                    "entidad_id": str(entidad_id),
+                    "titulo": titulo[:240],
+                    "dias_restantes": dias,
+                },
+            )
+            if created:
+                creadas += 1
+                RegistroAuditoria.objects.create(
                     empresa=empresa,
-                    entidad_tipo=entidad_tipo,
-                    documento_id=str(doc.pk),
-                    nivel=nivel,
-                    umbral_dias=umbral,
-                    fecha_vencimiento=doc.fecha_vencimiento,
-                    defaults={
-                        "obra": obra,
-                        "entidad_id": str(entidad_id),
-                        "titulo": titulo[:240],
+                    actor=actor,
+                    accion="alertas.vencimiento.generar",
+                    entidad="AlertaVencimiento",
+                    entidad_id=str(alerta.pk),
+                    detalle={
+                        "entidad_tipo": entidad_tipo,
+                        "documento_id": str(doc.pk),
+                        "nivel": nivel,
+                        "umbral_dias": umbral,
                         "dias_restantes": dias,
                     },
                 )
-                if created:
-                    creadas += 1
-                    RegistroAuditoria.objects.create(
+            else:
+                actualizadas += 1
+
+        try:
+            with transaction.atomic():
+                for doc in docs_trab:
+                    nombre_trab = f"{doc.trabajador.nombres} {doc.trabajador.apellido_paterno}".strip()
+                    _registrar_alerta("trabajador", doc.trabajador_id, doc, f"{doc.tipo_documento.nombre} — {nombre_trab}", doc.obra)
+
+                docs_emp = (
+                    DocumentoEmpresa.objects.filter(
                         empresa=empresa,
-                        actor=actor,
-                        accion="alertas.vencimiento.generar",
-                        entidad="AlertaVencimiento",
-                        entidad_id=str(alerta.pk),
-                        detalle={
-                            "entidad_tipo": entidad_tipo,
-                            "documento_id": str(doc.pk),
-                            "nivel": nivel,
-                            "umbral_dias": umbral,
-                            "dias_restantes": dias,
-                        },
+                        fecha_vencimiento__isnull=False,
                     )
-                else:
-                    actualizadas += 1
+                    .exclude(estado="rechazado")
+                    .select_related("tipo_documento", "obra")
+                )
+                for doc in docs_emp:
+                    sufijo = doc.obra.nombre if doc.obra else empresa.nombre
+                    _registrar_alerta("empresa", empresa.pk, doc, f"{doc.tipo_documento.nombre} — {sufijo}", doc.obra)
 
-        for doc in docs_trab:
-            nombre_trab = f"{doc.trabajador.nombres} {doc.trabajador.apellido_paterno}".strip()
-            _registrar_alerta("trabajador", doc.trabajador_id, doc, f"{doc.tipo_documento.nombre} — {nombre_trab}", doc.obra)
-
-        docs_emp = (
-            DocumentoEmpresa.objects.filter(
-                empresa=empresa,
-                fecha_vencimiento__isnull=False,
-            )
-            .exclude(estado="rechazado")
-            .select_related("tipo_documento", "obra")
-        )
-        for doc in docs_emp:
-            sufijo = doc.obra.nombre if doc.obra else empresa.nombre
-            _registrar_alerta("empresa", empresa.pk, doc, f"{doc.tipo_documento.nombre} — {sufijo}", doc.obra)
-
-        docs_eq = (
-            DocumentoEquipo.objects.filter(
-                empresa=empresa,
-                fecha_vencimiento__isnull=False,
-                equipo__activo=True,
-            )
-            .exclude(estado="rechazado")
-            .select_related("equipo", "tipo_documento", "obra")
-        )
-        for doc in docs_eq:
-            _registrar_alerta("equipo", doc.equipo_id, doc, f"{doc.tipo_documento.nombre} — {doc.equipo.nombre}", doc.obra)
+                docs_eq = (
+                    DocumentoEquipo.objects.filter(
+                        empresa=empresa,
+                        fecha_vencimiento__isnull=False,
+                        equipo__activo=True,
+                    )
+                    .exclude(estado="rechazado")
+                    .select_related("equipo", "tipo_documento", "obra")
+                )
+                for doc in docs_eq:
+                    _registrar_alerta("equipo", doc.equipo_id, doc, f"{doc.tipo_documento.nombre} — {doc.equipo.nombre}", doc.obra)
+        except OperationalError as err:
+            logger.warning("Sincronizacion de alertas omitida temporalmente por bloqueo de base de datos: %s", err)
+            break
 
     return {"creadas": creadas, "actualizadas": actualizadas, "fecha": hoy.isoformat()}
 
