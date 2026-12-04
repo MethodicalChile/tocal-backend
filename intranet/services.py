@@ -1,3 +1,4 @@
+import math
 import base64
 import io
 from datetime import datetime, timedelta
@@ -295,11 +296,30 @@ def report_context(report, embed=False):
             except (FileNotFoundError, httpx.HTTPError) as exc:
                 raise ValidationError("Falta una fotografía del informe: " + row["photo"].storage_path) from exc
             row["url"] = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+    
+    checklist = data.get("checklist") or {}
+    try:
+        total_pct = float(checklist.get("total") or 0)
+    except (ValueError, TypeError):
+        total_pct = 0.0
+
+    angle = -90.0 + (total_pct / 100.0) * 180.0
+    angle = max(-90.0, min(90.0, angle))
+    rad = math.radians(angle)
+    r_needle = 56.0
+    cx = 100.0
+    cy = 95.0
+    needle_x = round(cx + r_needle * math.sin(rad), 1)
+    needle_y = round(cy - r_needle * math.cos(rad), 1)
+
     data.update(
         report=report,
         photo_batch=photos,
         problem_photos=[r for r in photos["included"] if r["section"] == "problema"],
         work_photos=[r for r in photos["included"] if r["section"] == "obra"],
+        mps_angle=round(angle, 1),
+        mps_needle_x=needle_x,
+        mps_needle_y=needle_y,
     )
     logo = settings.BASE_DIR / "pdf-assets/logo-tocal.png"
     data["logo"] = "data:image/png;base64," + base64.b64encode(logo.read_bytes()).decode()
