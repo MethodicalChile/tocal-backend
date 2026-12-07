@@ -8,6 +8,7 @@ from .models import (
     EmpresaObra,
     MembresiaEmpresa,
 )
+from .request_cache import memo
 
 
 def _valid_uuid(value):
@@ -25,10 +26,10 @@ def _get_empresa(empresa_id):
     if empresa_uuid is None:
         return None
 
-    return Empresa.objects.filter(
+    return memo(("empresa", empresa_uuid), lambda: Empresa.objects.filter(
         pk=empresa_uuid,
         activa=True,
-    ).first()
+    ).first())
 
 
 def _get_vinculo(empresa, obra_id):
@@ -47,10 +48,10 @@ def _get_vinculo(empresa, obra_id):
     if not obra_id or len(obra_id) > 64:
         return None
 
-    return EmpresaObra.objects.filter(
+    return memo(("vinculo", empresa.pk, obra_id), lambda: EmpresaObra.objects.filter(
         empresa=empresa,
         obra_id=obra_id,
-    ).first()
+    ).first())
 
 
 def _asignaciones_validas(user, empresa):
@@ -142,11 +143,8 @@ def has_permission(
         vinculo,
     )
 
-    # 7. Verificar permiso activo
-    return asignaciones.filter(
-        rol__permisos_asignados__permiso__codigo=permission,
-        rol__permisos_asignados__permiso__activo=True,
-    ).exists()
+    # 7. Verificar permiso activo (códigos del ámbito, cacheados por request).
+    return permission in _codigos_ambito(user, empresa, vinculo, asignaciones)
 
 
 def effective_permissions(
@@ -196,14 +194,25 @@ def effective_permissions(
     )
 
     # 6. Recuperar permisos activos
-    permisos = asignaciones.filter(
-        rol__permisos_asignados__permiso__activo=True,
-    ).values_list(
-        "rol__permisos_asignados__permiso__codigo",
-        flat=True,
-    )
+    return set(_codigos_ambito(user, empresa, vinculo, asignaciones))
 
-    return set(permisos)
+
+def _codigos_ambito(user, empresa, vinculo, asignaciones):
+    """Códigos de permisos activos de las asignaciones ya filtradas por ámbito."""
+    def calcular():
+        return frozenset(
+            asignaciones.filter(
+                rol__permisos_asignados__permiso__activo=True,
+            ).values_list(
+                "rol__permisos_asignados__permiso__codigo",
+                flat=True,
+            )
+        )
+
+    return memo(
+        ("codigos", user.pk, empresa.pk, vinculo.pk if vinculo is not None else None),
+        calcular,
+    )
 
 
 def authorized_obra_ids(

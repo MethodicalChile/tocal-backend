@@ -65,8 +65,14 @@ def checklist_for(week):
         if evaluation
         else {}
     )
+    return _checklist_from(
+        evaluation, inherited, answers, m.ChecklistItem.objects.filter(activo=True).order_by("orden")
+    )
+
+
+def _checklist_from(evaluation, inherited, answers, items):
     rows = []
-    for item in m.ChecklistItem.objects.filter(activo=True).order_by("orden"):
+    for item in items:
         answer = answers.get(item.pk)
         rows.append(
             dict(
@@ -92,19 +98,16 @@ def staffing_for(obra, week=None):
     )
     if week:
         query = query.filter(semana__numero__lte=week.numero)
-    return staffing(
-        [
-            {
-                **{
-                    f.name: getattr(d, f.name) for f in m.Dotacion._meta.fields if not f.is_relation
-                },
-                "numero": d.semana.numero,
-                "fecha_inicio": d.semana.fecha_inicio,
-                "fecha_fin": d.semana.fecha_fin,
-            }
-            for d in query
-        ]
-    )
+    return staffing([_staffing_row(d) for d in query])
+
+
+def _staffing_row(d):
+    return {
+        **{f.name: getattr(d, f.name) for f in m.Dotacion._meta.fields if not f.is_relation},
+        "numero": d.semana.numero,
+        "fecha_inicio": d.semana.fecha_inicio,
+        "fecha_fin": d.semana.fecha_fin,
+    }
 
 
 def curves_for(obra, cutoff=None, svg=True):
@@ -113,9 +116,14 @@ def curves_for(obra, cutoff=None, svg=True):
     points = m.PuntoCurva.objects.filter(curva__in=curves).order_by("semana")
     if cutoff:
         points = points.filter(fecha__lte=cutoff)
+    return _curves_from(curves, points.values(), svg)
+
+
+def _curves_from(curves, point_rows, svg):
     grouped = {c.pk: [] for c in curves}
-    for p in points.values():
-        grouped[p["curva_id"]].append(p)
+    for p in point_rows:
+        if p["curva_id"] in grouped:
+            grouped[p["curva_id"]].append(p)
     result = []
     for c in curves:
         ps = grouped[c.pk]
@@ -254,10 +262,98 @@ def report_photo_counts(obra, reports):
 def obra_summary(obra, week=None, cutoff=None, svg=True):
     series = staffing_for(obra, week)
     latest = week or m.Semana.objects.filter(obra=obra).order_by("-numero").first()
-    checks = checklist_for(latest) if latest else dict(rows=[], categories=[], total=None)
-    edp = list(m.EstadoPago.objects.filter(obra=obra).order_by("numero"))
-    extras = list(m.Adicional.objects.filter(obra=obra).order_by("numero"))
-    queries = list(m.Rdi.objects.filter(obra=obra).order_by("numero"))
+    return _summary_from(
+        obra,
+        week=latest,
+        series=series,
+        checks=checklist_for(latest) if latest else dict(rows=[], categories=[], total=None),
+        curves=curves_for(obra, cutoff, svg=svg),
+        edp=list(m.EstadoPago.objects.filter(obra=obra).order_by("numero")),
+        extras=list(m.Adicional.objects.filter(obra=obra).order_by("numero")),
+        queries=list(m.Rdi.objects.filter(obra=obra).order_by("numero")),
+        latest_report=m.Informe.objects.filter(obra=obra).order_by("-fecha_corte").first(),
+    )
+
+
+def obras_summaries(obras, svg=False):
+    """obra_summary() de varias obras con un número fijo de consultas."""
+    obras = list(obras)
+    if not obras:
+        return []
+    ids = [o.pk for o in obras]
+
+    def by_obra(rows, key="obra_id"):
+        grouped = {pk: [] for pk in ids}
+        for row in rows:
+            grouped[row[key] if isinstance(row, dict) else getattr(row, key)].append(row)
+        return grouped
+
+    dotaciones = {pk: [] for pk in ids}
+    for d in m.Dotacion.objects.filter(semana__obra_id__in=ids).select_related("semana").order_by("semana__numero"):
+        dotaciones[d.semana.obra_id].append(d)
+
+    latest = {}
+    for w in m.Semana.objects.filter(obra_id__in=ids).order_by("obra_id", "-numero"):
+        latest.setdefault(w.obra_id, w)
+
+    # Igual que checklist_for: la evaluación de la última semana o, si falta, la más reciente anterior.
+    evaluations = {pk: [] for pk in ids}
+    for ev in (
+        m.ChecklistEvaluacion.objects.filter(semana__obra_id__in=ids)
+        .select_related("semana")
+        .order_by("-semana__numero", "pk")
+    ):
+        evaluations[ev.semana.obra_id].append(ev)
+    chosen = {}
+    for pk, week in latest.items():
+        own = next((ev for ev in evaluations[pk] if ev.semana_id == week.pk), None)
+        if own:
+            chosen[pk] = (own, False)
+        else:
+            prev = next((ev for ev in evaluations[pk] if ev.semana.numero < week.numero), None)
+            chosen[pk] = (prev, bool(prev))
+    answers = {}
+    eval_ids = [ev.pk for ev, _ in chosen.values() if ev]
+    if eval_ids:
+        for r in m.ChecklistRespuesta.objects.filter(evaluacion_id__in=eval_ids):
+            answers.setdefault(r.evaluacion_id, {})[r.item_id] = r
+    items = list(m.ChecklistItem.objects.filter(activo=True).order_by("orden")) if latest else []
+
+    edps = by_obra(m.EstadoPago.objects.filter(obra_id__in=ids).order_by("numero"))
+    extras = by_obra(m.Adicional.objects.filter(obra_id__in=ids).order_by("numero"))
+    rdis = by_obra(m.Rdi.objects.filter(obra_id__in=ids).order_by("numero"))
+    curves = by_obra(m.Curva.objects.filter(obra_id__in=ids).order_by("orden"))
+    all_curves = [c for cs in curves.values() for c in cs]
+    points = list(m.PuntoCurva.objects.filter(curva__in=all_curves).order_by("semana").values()) if all_curves else []
+    reports = {}
+    for r in m.Informe.objects.filter(obra_id__in=ids).order_by("-fecha_corte"):
+        reports.setdefault(r.obra_id, r)
+
+    result = []
+    for obra in obras:
+        week = latest.get(obra.pk)
+        if week:
+            evaluation, inherited = chosen[obra.pk]
+            checks = _checklist_from(
+                evaluation, inherited, answers.get(evaluation.pk, {}) if evaluation else {}, items
+            )
+        else:
+            checks = dict(rows=[], categories=[], total=None)
+        result.append(_summary_from(
+            obra,
+            week=week,
+            series=staffing([_staffing_row(d) for d in dotaciones[obra.pk]]),
+            checks=checks,
+            curves=_curves_from(curves[obra.pk], points, svg),
+            edp=edps[obra.pk],
+            extras=extras[obra.pk],
+            queries=rdis[obra.pk],
+            latest_report=reports.get(obra.pk),
+        ))
+    return result
+
+
+def _summary_from(obra, *, week, series, checks, curves, edp, extras, queries, latest_report):
     for r in queries:
         r.days_open = ((r.fecha_respuesta or timezone.localdate()) - r.fecha_envio).days
     return dict(
@@ -266,7 +362,7 @@ def obra_summary(obra, week=None, cutoff=None, svg=True):
         last_staff=series[-1] if series else None,
         checklist=checks,
         safety=monthly_safety(series),
-        curves=curves_for(obra, cutoff, svg=svg),
+        curves=curves,
         edp=edp,
         payments=payment_summary(
             obra.monto_contractual_uf,
@@ -278,9 +374,9 @@ def obra_summary(obra, week=None, cutoff=None, svg=True):
         queries=queries,
         pending=sum(r.estado == "pendiente" for r in queries),
         oldest_pending=max((r.days_open for r in queries if r.estado == "pendiente"), default=0),
-        latest_report=m.Informe.objects.filter(obra=obra).order_by("-fecha_corte").first(),
+        latest_report=latest_report,
         total_people=(series[-1]["total_personal"] + series[-1]["personal_sc"]) if series else 0,
-        week=latest,
+        week=week,
     )
 
 

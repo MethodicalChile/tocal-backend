@@ -23,8 +23,10 @@ def uses_rbac(user):
     if not getattr(user, 'is_authenticated', False):
         return False
     from apps.authorization.models import MembresiaEmpresa
+    from apps.authorization.request_cache import memo
     # Incluye membresías inactivas para impedir retroceso accidental a legacy.
-    return MembresiaEmpresa.objects.filter(usuario=user).exists()
+    # Se consulta varias veces por request; memo la guarda solo mientras dura el request.
+    return memo(("uses_rbac", user.pk), lambda: MembresiaEmpresa.objects.filter(usuario=user).exists())
 
 
 def visible_modules(user):
