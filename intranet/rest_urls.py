@@ -20,6 +20,7 @@ urlpatterns = [
     path('auth/perfil', a.profile_update),
     path('session', a.session),
     path('dashboard', a.dashboard),
+    path('direccion', a.direccion),
     path('obras/<str:obra_id>/resumen', a.obra_summary),
     path('obras/<str:obra_id>/pdr', a.pdr),
     path('obras/<str:obra_id>/pdr/semanas', a.new_week),

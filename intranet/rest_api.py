@@ -250,6 +250,7 @@ def session(request):
     from django.conf import settings as dj_settings
     return response({'id': u.pk, 'name': u.name, 'email': u.email, 'role': u.rol,
                      'rbac': uses_rbac(u),
+                     'direccion': can_access_direccion(u),
                      'fichas_trabajador': fichas,
                      'inactivity_timeout_seconds': int(getattr(dj_settings, 'SESSION_INACTIVITY_TIMEOUT_SECONDS', 300) or 300),
                      'inactivity_warning_seconds': int(getattr(dj_settings, 'SESSION_INACTIVITY_WARNING_SECONDS', 10) or 10),
@@ -266,7 +267,7 @@ def dashboard(request):
         return response(cached_payload)
 
     obras = list(visible_obras(request.user))
-    summaries = [s.obra_summary(o, svg=False) for o in obras]
+    summaries = s.obras_summaries(obras, svg=False)
     today = timezone.localdate()
     sales = (sales_dashboard(list(m.Venta.objects.values()), today.year)
              if _can_access_global_sales(request.user, write=False) else None)
@@ -335,6 +336,7 @@ def dashboard(request):
     # Fase 12 (GonzaloCastillo1.mp4 / GonzaloCastillo2.mp4 + Informes PDF):
     # Mesa de Control Gerencial de Lunes (Comparativo Multi-Obra: Avance Físico vs. Financiero EDP vs. RDI vs. Terreno)
     mesa_control_lunes = []
+    gerencia_logs = _gerencia_logs([o.pk for o in obras])
     for o, summ in zip(obras, summaries):
         c_state = (summ['curves'][0]['state'] if summ.get('curves') and summ['curves'][0].get('state') else {}) or {}
         avance_real_pct = round(float(c_state.get('real') or 0) * 100, 1)
@@ -347,7 +349,7 @@ def dashboard(request):
         financiero_pct = round((cursado_uf / contrato_uf) * 100, 1) if contrato_uf > 0 else 0.0
         desfase_facturacion_pp = round(financiero_pct - avance_real_pct, 1)
 
-        ger_ext = _obra_gerencia_extensions(o, summ=summ)
+        ger_ext = _obra_gerencia_extensions(o, summ=summ, logs=gerencia_logs.get(str(o.pk), []))
         comp_res = ger_ext.get('resumen_compromisos') or {}
         alertas_lunes_pend = sum(1 for a in (ger_ext.get('alertas_fotograficas_lunes') or []) if not a.get('resuelta'))
         pdr_pct = round(float((summ.get('checklist') or {}).get('pct') or 100), 1)
@@ -396,7 +398,29 @@ def dashboard(request):
     return response(payload)
 
 
-def _obra_gerencia_extensions(obra, summ=None):
+_GERENCIA_ACCIONES = (
+    'obra.visita.compromiso',
+    'obra.visita.compromiso.toggle',
+    'obra.foto.alerta_terreno',
+    'obra.foto.alerta_terreno.resolver',
+)
+
+
+def _gerencia_logs(obra_ids):
+    """Registros de compromisos y alertas de foto de varias obras en una consulta, del más nuevo al más antiguo."""
+    from apps.authorization.models import RegistroAuditoria
+
+    por_obra = {str(pk): [] for pk in obra_ids}
+    filas = RegistroAuditoria.objects.filter(
+        accion__in=_GERENCIA_ACCIONES,
+        entidad_id__in=list(por_obra),
+    ).order_by('-creado_en')
+    for entry in filas:
+        por_obra.setdefault(str(entry.entidad_id), []).append(entry)
+    return por_obra
+
+
+def _obra_gerencia_extensions(obra, summ=None, logs=None):
     """Fase 4 (Entrevistas Gonzalo Castillo):
     1. Bitacora de Visitas a Terreno y Compromisos ('De las 10 tareas acordadas: 7 resueltas [OK] y 3 pendientes [PENDIENTE]')
     2. Revision Interactiva de Fotografias en Reunion de Lunes (Alertas de fotos para verificar en terreno)
@@ -417,18 +441,11 @@ def _obra_gerencia_extensions(obra, summ=None):
         {'id': 'vis-10', 'fecha_visita': '2026-11-17', 'item': 'Reforzar perfilado y humectación de talud poniente observado en Foto N° 5', 'responsable': 'Jefe de Terreno / APR', 'plazo': '2026-11-25', 'resuelto': False, 'origen': 'Reunión Lunes / Terreno'},
     ]
 
-    custom_vis_logs = list(
-        RegistroAuditoria.objects.filter(
-            accion='obra.visita.compromiso',
-            entidad_id=str(obra.pk),
-        ).order_by('-creado_en')[:40]
-    )
-    toggle_log = (
-        RegistroAuditoria.objects.filter(
-            accion='obra.visita.compromiso.toggle',
-            entidad_id=str(obra.pk),
-        ).order_by('-creado_en').first()
-    )
+    # Una sola consulta por obra.
+    if logs is None:
+        logs = _gerencia_logs([obra.pk]).get(str(obra.pk), [])
+    custom_vis_logs = [e for e in logs if e.accion == 'obra.visita.compromiso'][:40]
+    toggle_log = next((e for e in logs if e.accion == 'obra.visita.compromiso.toggle'), None)
     toggle_map = (toggle_log.detalle.get('estados', {}) if (toggle_log and isinstance(toggle_log.detalle, dict)) else {})
 
     compromisos = []
@@ -456,18 +473,8 @@ def _obra_gerencia_extensions(obra, summ=None):
     pendientes_comp = total_comp - resueltas_comp
 
     # 2. Alertas de Fotografías marcadas en Reunión de Gerencia de los Lunes
-    foto_alert_logs = list(
-        RegistroAuditoria.objects.filter(
-            accion='obra.foto.alerta_terreno',
-            entidad_id=str(obra.pk),
-        ).order_by('-creado_en')[:30]
-    )
-    foto_res_log = (
-        RegistroAuditoria.objects.filter(
-            accion='obra.foto.alerta_terreno.resolver',
-            entidad_id=str(obra.pk),
-        ).order_by('-creado_en').first()
-    )
+    foto_alert_logs = [e for e in logs if e.accion == 'obra.foto.alerta_terreno'][:30]
+    foto_res_log = next((e for e in logs if e.accion == 'obra.foto.alerta_terreno.resolver'), None)
     foto_res_map = (foto_res_log.detalle.get('resueltas', {}) if (foto_res_log and isinstance(foto_res_log.detalle, dict)) else {})
 
     alertas_fotos = []
@@ -1382,6 +1389,40 @@ def _can_access_global_sales(user, *, write=False):
     return getattr(user, 'rol', None) == 'gerencia'
 
 
+def can_access_direccion(user):
+    """Gerencia legacy, o en RBAC quien ve ventas y aprueba informes en una empresa."""
+    if not getattr(user, 'is_authenticated', False) or not getattr(user, 'is_active', False):
+        return False
+    if not uses_rbac(user):
+        return getattr(user, 'rol', None) == 'gerencia'
+    from apps.authorization.models import MembresiaEmpresa
+    from apps.authorization.permissions import effective_permissions
+    for emp_id in MembresiaEmpresa.objects.filter(
+        usuario=user, activa=True, empresa__activa=True
+    ).values_list('empresa_id', flat=True):
+        codigos = effective_permissions(user=user, empresa_id=emp_id)
+        if 'informes.aprobar' in codigos and ('ventas.ver' in codigos or 'ventas.editar' in codigos):
+            return True
+    return False
+
+
+@api_call()
+def direccion(request):
+    """GET /api/direccion[?corte=AAAA-MM-DD]: visión del directorio sobre todas sus obras visibles."""
+    from .direccion import direccion_payload
+
+    if not can_access_direccion(request.user):
+        raise PermissionDenied('La visión de Dirección es solo para el perfil Dirección.')
+    corte = timezone.localdate()
+    if request.GET.get('corte'):
+        try:
+            corte = min(date.fromisoformat(request.GET['corte'][:10]), corte)
+        except ValueError:
+            raise ValidationError('Fecha de corte inválida; usa AAAA-MM-DD.')
+    return response(direccion_payload(visible_obras(request.user), corte,
+                                      ventas=_can_access_global_sales(request.user)))
+
+
 def require_global_sales(user, *, write=False):
     if not _can_access_global_sales(user, write=write):
         raise PermissionDenied('Ventas globales requieren autorización específica.')
@@ -1408,7 +1449,8 @@ def sales(request):
     except ValueError:
         year = timezone.localdate().year
     year = max(1901, min(year, 9998))
-    data = sales_dashboard(list(sales_query(request).values()), year, timezone.localdate())
+    all_sales_rows = list(sales_query(request).values())
+    data = sales_dashboard(all_sales_rows, year, timezone.localdate())
 
     # Fase 5 (DASHBOARD VENTAS TOCAL 2026 REV01.xlsx + Obras Activas):
     # Backlog Comercial en UF (Monto Contratado + Adicionales Aprobados vs. Facturado EDP vs. Saldo por Facturar).
@@ -1416,9 +1458,17 @@ def sales(request):
     total_contratado_uf = 0.0
     total_facturado_uf = 0.0
     total_por_facturar_uf = 0.0
-    for ob in m.Obra.objects.all().order_by('-activa', 'nombre')[:20]:
-        edps = list(m.EstadoPago.objects.filter(obra=ob).values())
-        extras = list(m.Adicional.objects.filter(obra=ob, estado='aprobado').values())
+    backlog_source = list(m.Obra.objects.all().order_by('-activa', 'nombre')[:20])
+    # Dos consultas para todas las obras en vez de dos por obra.
+    edps_by_obra = {ob.pk: [] for ob in backlog_source}
+    extras_by_obra = {ob.pk: [] for ob in backlog_source}
+    for row in m.EstadoPago.objects.filter(obra__in=backlog_source).values():
+        edps_by_obra[row['obra_id']].append(row)
+    for row in m.Adicional.objects.filter(obra__in=backlog_source, estado='aprobado').values():
+        extras_by_obra[row['obra_id']].append(row)
+    for ob in backlog_source:
+        edps = edps_by_obra[ob.pk]
+        extras = extras_by_obra[ob.pk]
         pay = s.payment_summary(ob.monto_contractual_uf, edps, ob.anticipo_uf)
         adicionales_uf = round(sum(float(x.get('monto_aprobado_uf') or x.get('monto_uf') or 0) for x in extras), 2)
         contrato_total_uf = round(float(ob.monto_contractual_uf or 0) + adicionales_uf, 2)
@@ -1442,7 +1492,6 @@ def sales(request):
 
     # Fase 9 Bloque 4 (DASHBOARD VENTAS TOCAL 2026 REV01.xlsx — Hoja 'BD'):
     # Desempeño Comercial por Trimestre (Q1-Q4) y Recurrencia Histórica de Clientes Estratégicos.
-    all_sales_rows = list(sales_query(request).values())
     year_rows = [r for r in all_sales_rows if r.get('fecha') and r['fecha'].year == year]
     quarters = []
     for q_idx, (q_label, q_months) in enumerate([

@@ -41,6 +41,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.authorization.request_cache.PermissionCacheMiddleware",
     "intranet.security.PrivateNoCacheMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -87,8 +88,13 @@ elif DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
         if "." not in db_user:
             DATABASES["default"]["USER"] = f"{db_user}.{project_ref}"
     DATABASES["default"].setdefault("OPTIONS", {})["sslmode"] = os.getenv("DB_SSLMODE", "require")
-    # Para conexiones vía transaction pooler de Supabase: no guardar conexiones de sesión.
-    DATABASES["default"]["CONN_MAX_AGE"] = 0
+    # DB_CONN_MAX_AGE reutiliza conexiones con el session pooler. El transaction pooler (6543)
+    # no admite prepared statements ni cursores con nombre.
+    if int(DATABASES["default"].get("PORT") or 0) == 6543:
+        DATABASES["default"]["OPTIONS"]["prepare_threshold"] = None
+        DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
+    DATABASES["default"]["CONN_MAX_AGE"] = int(os.getenv("DB_CONN_MAX_AGE", "0"))
+    DATABASES["default"]["CONN_HEALTH_CHECKS"] = DATABASES["default"]["CONN_MAX_AGE"] > 0
 AUTH_USER_MODEL = "intranet.User"
 AUTHENTICATION_BACKENDS = ["intranet.auth.EmailBackend"]
 AUTH_PASSWORD_VALIDATORS = [
@@ -158,8 +164,13 @@ SESSION_INACTIVITY_TIMEOUT_SECONDS = int(
     )
 )
 SESSION_INACTIVITY_WARNING_SECONDS = int(os.getenv("SESSION_INACTIVITY_WARNING_SECONDS", "10"))
-SESSION_COOKIE_AGE = int(os.getenv("SESSION_COOKIE_AGE", str(max(SESSION_INACTIVITY_TIMEOUT_SECONDS, 300))))
-SESSION_SAVE_EVERY_REQUEST = True
+# La actividad de sesión se guarda como mucho cada SESSION_ACTIVITY_WRITE_SECONDS.
+SESSION_ACTIVITY_WRITE_SECONDS = int(os.getenv("SESSION_ACTIVITY_WRITE_SECONDS", "15"))
+SESSION_COOKIE_AGE = int(os.getenv(
+    "SESSION_COOKIE_AGE",
+    str(max(SESSION_INACTIVITY_TIMEOUT_SECONDS, 300) + SESSION_ACTIVITY_WRITE_SECONDS),
+))
+SESSION_SAVE_EVERY_REQUEST = False
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if os.getenv("TRUST_PROXY_HEADERS", "0") == "1" else None
 
