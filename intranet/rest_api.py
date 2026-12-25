@@ -19,6 +19,7 @@ from django.http import JsonResponse, Http404, HttpResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from . import models as m, forms as f, services as s, private_storage as storage
@@ -173,6 +174,7 @@ def csrf(request):
     return result
 
 
+@csrf_exempt
 @require_http_methods(['POST'])
 def signin(request):
     data = input_data(request)

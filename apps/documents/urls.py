@@ -60,4 +60,12 @@ urlpatterns = [
     path('empresas/<uuid:empresa_id>/accidentes-ds67/', views_extended.accidentes_y_tasa_ds67, name='documentos-accidentes-ds67'),
     path('empresas/<uuid:empresa_id>/auditoria-mps-subcontratos/', views_extended.auditoria_mps_y_subcontratos, name='documentos-auditoria-mps-subcontratos'),
     path('empresas/<uuid:empresa_id>/carta-gantt-capacitaciones/', views_extended.carta_gantt_capacitaciones_anual, name='documentos-carta-gantt-capacitaciones'),
+    # Recursos Humanos - Ciclo Laboral TOCAL
+    path('empresas/<uuid:empresa_id>/simulacion-sueldo/', views_extended.simulacion_sueldo_view, name='documentos-simulacion-sueldo'),
+    path('empresas/<uuid:empresa_id>/fichas-ingreso/', views_extended.fichas_ingreso_view, name='documentos-fichas-ingreso'),
+    path('empresas/<uuid:empresa_id>/fichas-ingreso/<uuid:ficha_id>/', views_extended.ficha_ingreso_detalle_view, name='documentos-ficha-ingreso-detalle'),
+    path('empresas/<uuid:empresa_id>/registro-personal/', views_extended.registro_personal_view, name='documentos-registro-personal'),
+    path('empresas/<uuid:empresa_id>/finiquitos/<uuid:finiquito_id>/rndpa/', views_extended.finiquito_rndpa_view, name='documentos-finiquito-rndpa'),
+    path('empresas/<uuid:empresa_id>/finiquitos/<uuid:finiquito_id>/pago/', views_extended.finiquito_pago_view, name='documentos-finiquito-pago'),
+    path('empresas/<uuid:empresa_id>/plantillas/render/', views_extended.render_plantilla_view, name='documentos-plantillas-render'),
 ]

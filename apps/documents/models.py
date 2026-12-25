@@ -760,6 +760,22 @@ class AnexoContrato(models.Model):
         db_table = 'tocal_doc_contrato_anexos'
         ordering = ['numero', 'creado_en']
 
+    def clean(self):
+        super().clean()
+        if self.tipo_anexo == 'prorroga' and self.contrato_id:
+            existe_otra_prorroga = AnexoContrato.objects.filter(
+                contrato_id=self.contrato_id,
+                tipo_anexo='prorroga'
+            ).exclude(pk=self.pk).exists()
+            if existe_otra_prorroga:
+                raise ValidationError({
+                    'tipo_anexo': 'Solo se permite una prorroga legal por contrato de trabajo (RN-04).'
+                })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"Anexo N {self.numero} Contrato {self.contrato_id}"
 
@@ -804,6 +820,20 @@ class FiniquitoTrabajador(models.Model):
     registrado_dt_en_plazo = models.BooleanField(default=True)
     estado = models.CharField(max_length=32, choices=ESTADOS, default='emitido')
 
+    # Cumplimiento Ley 21.389 (Registro Nacional de Deudores de Pensiones de Alimentos - RNDPA)
+    consulta_registro_deudores_alimentos = models.BooleanField(default=False)
+    fecha_consulta_deudores = models.DateTimeField(null=True, blank=True)
+    consulta_deudores_por = models.ForeignKey('intranet.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    # Trazabilidad de firmas y pago
+    firmado_rep_legal = models.BooleanField(default=False)
+    fecha_firma_rep_legal = models.DateTimeField(null=True, blank=True)
+    firmado_notaria = models.BooleanField(default=False)
+    fecha_firma_notaria = models.DateTimeField(null=True, blank=True)
+    comprobante_pago_url = models.CharField(max_length=500, blank=True)
+    recontratacion = models.BooleanField(default=False)
+    limite_pago_hab10 = models.DateField(null=True, blank=True)
+
     emitido_por = models.ForeignKey('intranet.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='finiquitos_emitidos')
     creado_en = models.DateTimeField(auto_now_add=True)
 
@@ -811,7 +841,95 @@ class FiniquitoTrabajador(models.Model):
         db_table = 'tocal_doc_finiquitos'
         ordering = ['-fecha_termino', '-creado_en']
 
+    def clean(self):
+        super().clean()
+        # RF-42: El pago no puede registrarse sin consulta previa al registro de deudores
+        if self.estado == 'pagado' and not self.consulta_registro_deudores_alimentos:
+            raise ValidationError({
+                'consulta_registro_deudores_alimentos': (
+                    'No se puede marcar el finiquito como pagado sin registrar previamente '
+                    'la consulta en el Registro Nacional de Deudores de Pensiones de Alimentos (RNDPA - RF-42).'
+                )
+            })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"Finiquito {self.trabajador} ({self.causal_codigo}) - {self.fecha_termino}"
+
+
+class FichaIngresoPersonal(models.Model):
+    """Ficha de ingreso de personal de obra levantada en terreno con firma tactil."""
+    ESTADOS = [
+        ('borrador', 'Borrador'),
+        ('enviada', 'Enviada'),
+        ('devuelta', 'Devuelta'),
+        ('aceptada', 'Aceptada'),
+    ]
+    MODALIDADES = [
+        ('plazo', 'Plazo Fijo'),
+        ('obra', 'Por Obra o Faena'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    empresa = models.ForeignKey('authorization.Empresa', on_delete=models.PROTECT, related_name='fichas_ingreso')
+    trabajador = models.ForeignKey('intranet.Trabajador', on_delete=models.SET_NULL, null=True, blank=True, related_name='fichas_ingreso')
+    obra = models.ForeignKey('intranet.Obra', on_delete=models.PROTECT, related_name='fichas_ingreso')
+
+    # Identificacion
+    rut = models.CharField(max_length=20)
+    nombres = models.CharField(max_length=150)
+    apellidos = models.CharField(max_length=150)
+    fecha_nacimiento = models.DateField(null=True, blank=True)
+    estado_civil = models.CharField(max_length=50, blank=True, default='Soltero(a)')
+    nacionalidad = models.CharField(max_length=50, blank=True, default='Chilena')
+    domicilio = models.TextField(blank=True)
+    comuna = models.CharField(max_length=100, blank=True)
+    telefono = models.CharField(max_length=50, blank=True)
+    correo = models.CharField(max_length=150, blank=True)
+
+    # Cargo y condiciones pactadas
+    cargo = models.CharField(max_length=150)
+    sueldo_liquido = models.PositiveIntegerField()
+    fecha_ingreso = models.DateField()
+    modalidad = models.CharField(max_length=32, choices=MODALIDADES, default='plazo')
+    duracion_dias = models.PositiveIntegerField(null=True, blank=True)
+    hito = models.CharField(max_length=150, blank=True)
+
+    # Prevision y pagos
+    afp = models.CharField(max_length=100, blank=True, default='Habitat')
+    salud = models.CharField(max_length=100, blank=True, default='Fonasa')
+    credito_ccaf = models.BooleanField(default=False)
+    banco = models.CharField(max_length=100, blank=True, default='BancoEstado')
+    tipo_cuenta = models.CharField(max_length=100, blank=True, default='Cuenta RUT')
+    numero_cuenta = models.CharField(max_length=100, blank=True)
+
+    # Emergencia y tallas EPP
+    contacto_emergencia = models.CharField(max_length=150, blank=True)
+    telefono_emergencia = models.CharField(max_length=50, blank=True)
+    talla_calzado = models.CharField(max_length=30, blank=True, default='42')
+    talla_geologo = models.CharField(max_length=30, blank=True, default='L')
+    talla_pantalon = models.CharField(max_length=30, blank=True, default='46')
+
+    # Flujo de aprobacion
+    estado = models.CharField(max_length=32, choices=ESTADOS, default='enviada')
+    observacion = models.TextField(blank=True)
+    firma_trabajador = models.TextField(blank=True)
+    vb_administrador = models.BooleanField(default=True)
+
+    contrato_generado = models.ForeignKey(ContratoTrabajo, on_delete=models.SET_NULL, null=True, blank=True, related_name='fichas_origen')
+    creada_por = models.ForeignKey('intranet.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='fichas_ingreso_creadas')
+    creada_en = models.DateTimeField(auto_now_add=True)
+    actualizada_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tocal_doc_fichas_ingreso'
+        ordering = ['-creada_en']
+
+    def __str__(self):
+        return f"Ficha {self.rut} - {self.nombres} {self.apellidos} ({self.obra})"
+
 
 

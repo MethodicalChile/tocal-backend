@@ -34,6 +34,7 @@ from .models import (
     DocumentoTrabajador,
     EntregaEPP,
     Equipo,
+    FichaIngresoPersonal,
     FiniquitoTrabajador,
     RequisitoCapacitacion,
     RevisionDocumentoEmpresa,
@@ -57,6 +58,20 @@ from .labor_lifecycle import (
     sumar_dias_habiles,
     dias_habiles_entre,
     parse_date_safe,
+)
+from .labor_rules import (
+    base_desde_liquido,
+    calcular_finiquito_exacto,
+    evaluar_alertas_rut,
+    limite_pago_finiquito_hab10,
+    monto_en_palabras,
+    plazo_escrituracion,
+)
+from .template_engine import (
+    fecha_corta,
+    fecha_larga,
+    formato_pesos,
+    render_documento,
 )
 from .storage import build_private_file_response
 from .views import (
@@ -2482,17 +2497,34 @@ def ciclo_laboral_trabajador(request, empresa_id, trabajador_id):
             )
             return JsonResponse({'ok': True, 'finiquito_id': str(finiquito_obj.pk), 'simulacion': sim}, status=201)
 
+        elif operacion == 'consultar_rndpa':
+            fid = data.get('finiquito_id')
+            finiquito_obj = FiniquitoTrabajador.objects.filter(pk=fid, empresa_id=empresa_id).first()
+            if not finiquito_obj:
+                return _response_error('Finiquito no encontrado.', 404)
+            finiquito_obj.consulta_registro_deudores_alimentos = True
+            finiquito_obj.fecha_consulta_deudores = timezone.now()
+            finiquito_obj.consulta_deudores_por = request.user
+            finiquito_obj.save(update_fields=['consulta_registro_deudores_alimentos', 'fecha_consulta_deudores', 'consulta_deudores_por'])
+            return JsonResponse({'ok': True, 'consulta_rndpa': True, 'fecha': finiquito_obj.fecha_consulta_deudores.isoformat()})
+
         elif operacion == 'registrar_pago_finiquito':
             fid = data.get('finiquito_id')
             finiquito_obj = FiniquitoTrabajador.objects.filter(pk=fid, empresa_id=empresa_id).first()
             if not finiquito_obj:
                 return _response_error('Finiquito no encontrado.', 404)
+            if not finiquito_obj.consulta_registro_deudores_alimentos:
+                return _response_error(
+                    'No se puede registrar el pago sin antes consultar el Registro Nacional de Deudores de Pensiones de Alimentos (RNDPA - RF-42).',
+                    400
+                )
             f_pago = parse_date_safe(data.get('fecha_pago_disposicion')) or timezone.localdate()
             dias_habiles_pago = dias_habiles_entre(finiquito_obj.fecha_termino, f_pago)
             finiquito_obj.fecha_pago_disposicion = f_pago
             finiquito_obj.pagado_en_plazo_art177 = (dias_habiles_pago <= 10)
+            finiquito_obj.comprobante_pago_url = str(data.get('comprobante_pago_url') or '').strip()
             finiquito_obj.estado = 'pagado'
-            finiquito_obj.save(update_fields=['fecha_pago_disposicion', 'pagado_en_plazo_art177', 'estado'])
+            finiquito_obj.save(update_fields=['fecha_pago_disposicion', 'pagado_en_plazo_art177', 'comprobante_pago_url', 'estado'])
             return JsonResponse({'ok': True, 'pagado_en_plazo': finiquito_obj.pagado_en_plazo_art177})
 
         elif operacion == 'registrar_dt_finiquito':
@@ -3735,6 +3767,460 @@ def carta_gantt_capacitaciones_anual(request, empresa_id):
         'vencimientos_contratos_eli': vencimientos_contratos_eli,
         'bolsa_historica_desvinculados': bolsa_historica_desvinculados,
     })
+
+
+# ==============================================================================
+# Endpoints Modulo Laboral / RR.HH. TOCAL
+# ==============================================================================
+
+@require_http_methods(['GET', 'POST'])
+def simulacion_sueldo_view(request, empresa_id):
+    """Simulacion de sueldo base y gratificacion legal desde el liquido pactado (RN-01)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+
+    data = _payload(request) if request.method == 'POST' else request.GET
+    try:
+        liquido = int(float(data.get('liquido') or data.get('sueldo_liquido') or 650000))
+    except (ValueError, TypeError):
+        liquido = 650000
+
+    afp = data.get('afp') or 'Habitat'
+    salud = data.get('salud') or 'Fonasa'
+    try:
+        imm = int(float(data.get('imm') or 539000))
+    except (ValueError, TypeError):
+        imm = 539000
+
+    calc = base_desde_liquido(liquido=liquido, afp=afp, salud=salud, imm=imm)
+    calc['palabras_base'] = monto_en_palabras(calc['base'])
+    calc['palabras_gratificacion'] = monto_en_palabras(calc['gratificacion'])
+    calc['palabras_imponible'] = monto_en_palabras(calc['imponible'])
+    return JsonResponse(calc)
+
+
+@require_http_methods(['GET', 'POST'])
+def fichas_ingreso_view(request, empresa_id):
+    """Bandeja y creacion de Fichas de Ingreso de personal de obra."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    if not _authorized_any_obra(request, empresa_id, 'empleados.ver'):
+        return _response_error('Sin acceso a personal de obra.', 403)
+
+    if request.method == 'GET':
+        qs = FichaIngresoPersonal.objects.filter(empresa_id=empresa_id).select_related('obra', 'trabajador', 'contrato_generado')
+        obra_id = request.GET.get('obra_id')
+        if obra_id:
+            qs = qs.filter(obra_id=obra_id)
+        estado = request.GET.get('estado')
+        if estado:
+            qs = qs.filter(estado=estado)
+
+        fichas_list = []
+        for f in qs:
+            sueldo_info = base_desde_liquido(f.sueldo_liquido, f.afp, f.salud)
+            p_escrit = plazo_escrituracion(f.fecha_ingreso, f.modalidad, f.duracion_dias)
+            fichas_list.append({
+                'id': str(f.pk),
+                'rut': f.rut,
+                'nombres': f.nombres,
+                'apellidos': f.apellidos,
+                'nombre_completo': f"{f.nombres} {f.apellidos}".strip(),
+                'obra_id': str(f.obra_id),
+                'obra_nombre': f.obra.nombre if f.obra else '',
+                'cargo': f.cargo,
+                'sueldo_liquido': f.sueldo_liquido,
+                'sueldo_base': sueldo_info['base'],
+                'gratificacion': sueldo_info['gratificacion'],
+                'fecha_ingreso': f.fecha_ingreso.isoformat(),
+                'modalidad': f.modalidad,
+                'duracion_dias': f.duracion_dias,
+                'hito': f.hito,
+                'afp': f.afp,
+                'salud': f.salud,
+                'estado': f.estado,
+                'observacion': f.observacion,
+                'vb_administrador': f.vb_administrador,
+                'tiene_firma_trabajador': bool(f.firma_trabajador),
+                'limite_escrituracion': p_escrit['limite'].isoformat(),
+                'dias_plazo_escrituracion': p_escrit['dias'],
+                'contrato_generado_id': str(f.contrato_generado_id) if f.contrato_generado_id else None,
+                'creada_en': f.creada_en.isoformat(),
+            })
+        return JsonResponse({'fichas': fichas_list, 'results': fichas_list, 'total': len(fichas_list)})
+
+    # POST: Crear ficha de ingreso
+    data = _payload(request)
+    obra_id = data.get('obra_id')
+    obra_obj = Obra.objects.filter(pk=obra_id).first() if obra_id else None
+    if not obra_obj:
+        obra_obj = Obra.objects.filter(empresas_obra__empresa_id=empresa_id).first()
+    if not obra_obj:
+        return _response_error('Obra requerida.', 400)
+
+    rut = str(data.get('rut') or '').strip()
+    if not rut:
+        return _response_error('RUT es obligatorio.', 400)
+
+    try:
+        s_liq = int(float(data.get('sueldo_liquido') or 650000))
+    except (ValueError, TypeError):
+        s_liq = 650000
+
+    f_ingreso = parse_date_safe(data.get('fecha_ingreso')) or timezone.localdate()
+    modalidad = str(data.get('modalidad') or 'plazo').strip().lower()
+    dur_dias = data.get('duracion_dias')
+    dur_dias_int = int(dur_dias) if dur_dias else (30 if modalidad == 'plazo' else None)
+
+    ficha = FichaIngresoPersonal.objects.create(
+        empresa_id=empresa_id,
+        obra=obra_obj,
+        rut=rut,
+        nombres=str(data.get('nombres') or 'Trabajador').strip(),
+        apellidos=str(data.get('apellidos') or 'TOCAL').strip(),
+        fecha_nacimiento=parse_date_safe(data.get('fecha_nacimiento')),
+        estado_civil=str(data.get('estado_civil') or 'Soltero(a)'),
+        nacionalidad=str(data.get('nacionalidad') or 'Chilena'),
+        domicilio=str(data.get('domicilio') or ''),
+        comuna=str(data.get('comuna') or getattr(obra_obj, 'ciudad', '') or getattr(obra_obj, 'direccion', '') or 'Temuco'),
+        telefono=str(data.get('telefono') or ''),
+        correo=str(data.get('correo') or ''),
+        cargo=str(data.get('cargo') or 'Maestro').strip(),
+        sueldo_liquido=s_liq,
+        fecha_ingreso=f_ingreso,
+        modalidad='obra' if modalidad in ('obra', 'por_obra', 'hito') else 'plazo',
+        duracion_dias=dur_dias_int,
+        hito=str(data.get('hito') or ''),
+        afp=str(data.get('afp') or 'Habitat'),
+        salud=str(data.get('salud') or 'Fonasa'),
+        credito_ccaf=bool(data.get('credito_ccaf')),
+        banco=str(data.get('banco') or 'BancoEstado'),
+        tipo_cuenta=str(data.get('tipo_cuenta') or 'Cuenta RUT'),
+        numero_cuenta=str(data.get('numero_cuenta') or ''),
+        contacto_emergencia=str(data.get('contacto_emergencia') or ''),
+        telefono_emergencia=str(data.get('telefono_emergencia') or ''),
+        talla_calzado=str(data.get('talla_calzado') or '42'),
+        talla_geologo=str(data.get('talla_geologo') or 'L'),
+        talla_pantalon=str(data.get('talla_pantalon') or '46'),
+        estado=str(data.get('estado') or 'enviada'),
+        firma_trabajador=str(data.get('firma_trabajador') or ''),
+        vb_administrador=bool(data.get('vb_administrador', True)),
+        creada_por=request.user,
+    )
+
+    contratos_previos = list(ContratoTrabajo.objects.filter(
+        empresa_id=empresa_id,
+        trabajador__rut=rut
+    ).values('fecha_ingreso', 'tipo_contrato', 'obra_id', 'obra_nombre'))
+    contratos_dict_list = [
+        {'fecha_inicio': c['fecha_ingreso'], 'modalidad': c['tipo_contrato'], 'obra_id': str(c['obra_id'] or '')}
+        for c in contratos_previos
+    ]
+    alertas_rut = evaluar_alertas_rut(contratos_dict_list, fecha_referencia=f_ingreso)
+
+    return JsonResponse({
+        'ok': True,
+        'id': str(ficha.pk),
+        'ficha_id': str(ficha.pk),
+        'estado': ficha.estado,
+        'alertas_rut': alertas_rut,
+    }, status=201)
+
+
+@require_http_methods(['GET', 'PUT', 'PATCH'])
+def ficha_ingreso_detalle_view(request, empresa_id, ficha_id):
+    """Detalle, devolucion y formalizacion de Ficha de Ingreso."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    ficha = FichaIngresoPersonal.objects.filter(pk=ficha_id, empresa_id=empresa_id).select_related('obra', 'trabajador', 'contrato_generado').first()
+    if not ficha:
+        return _response_error('Ficha no encontrada.', 404)
+
+    if request.method == 'GET':
+        sueldo_info = base_desde_liquido(ficha.sueldo_liquido, ficha.afp, ficha.salud)
+        p_escrit = plazo_escrituracion(ficha.fecha_ingreso, ficha.modalidad, ficha.duracion_dias)
+        contratos_previos = list(ContratoTrabajo.objects.filter(
+            empresa_id=empresa_id,
+            trabajador__rut=ficha.rut
+        ).values('fecha_ingreso', 'tipo_contrato', 'obra_id', 'obra_nombre'))
+        alertas = evaluar_alertas_rut([
+            {'fecha_inicio': c['fecha_ingreso'], 'modalidad': c['tipo_contrato'], 'obra_id': str(c['obra_id'] or '')}
+            for c in contratos_previos
+        ], fecha_referencia=ficha.fecha_ingreso)
+
+        return JsonResponse({
+            'id': str(ficha.pk),
+            'rut': ficha.rut,
+            'nombres': ficha.nombres,
+            'apellidos': ficha.apellidos,
+            'fecha_nacimiento': ficha.fecha_nacimiento.isoformat() if ficha.fecha_nacimiento else None,
+            'estado_civil': ficha.estado_civil,
+            'nacionalidad': ficha.nacionalidad,
+            'domicilio': ficha.domicilio,
+            'comuna': ficha.comuna,
+            'telefono': ficha.telefono,
+            'correo': ficha.correo,
+            'obra_id': str(ficha.obra_id),
+            'obra_nombre': ficha.obra.nombre if ficha.obra else '',
+            'cargo': ficha.cargo,
+            'sueldo_liquido': ficha.sueldo_liquido,
+            'sueldo_base': sueldo_info['base'],
+            'gratificacion': sueldo_info['gratificacion'],
+            'fecha_ingreso': ficha.fecha_ingreso.isoformat(),
+            'modalidad': ficha.modalidad,
+            'duracion_dias': ficha.duracion_dias,
+            'hito': ficha.hito,
+            'afp': ficha.afp,
+            'salud': ficha.salud,
+            'credito_ccaf': ficha.credito_ccaf,
+            'banco': ficha.banco,
+            'tipo_cuenta': ficha.tipo_cuenta,
+            'numero_cuenta': ficha.numero_cuenta,
+            'contacto_emergencia': ficha.contacto_emergencia,
+            'telefono_emergencia': ficha.telefono_emergencia,
+            'talla_calzado': ficha.talla_calzado,
+            'talla_geologo': ficha.talla_geologo,
+            'talla_pantalon': ficha.talla_pantalon,
+            'estado': ficha.estado,
+            'observacion': ficha.observacion,
+            'vb_administrador': ficha.vb_administrador,
+            'firma_trabajador': ficha.firma_trabajador,
+            'limite_escrituracion': p_escrit['limite'].isoformat(),
+            'dias_plazo_escrituracion': p_escrit['dias'],
+            'contrato_generado_id': str(ficha.contrato_generado_id) if ficha.contrato_generado_id else None,
+            'alertas_rut': alertas,
+            'creada_en': ficha.creada_en.isoformat(),
+        })
+
+    # PUT / PATCH
+    data = _payload(request)
+    accion = data.get('accion') or data.get('operacion')
+
+    if accion == 'devolver':
+        obs = str(data.get('observacion') or 'Revisar datos ingresados').strip()
+        ficha.estado = 'devuelta'
+        ficha.observacion = obs
+        ficha.save(update_fields=['estado', 'observacion', 'actualizada_en'])
+        return JsonResponse({'ok': True, 'estado': ficha.estado, 'observacion': ficha.observacion})
+
+    elif accion in ('aprobar', 'generar_contrato'):
+        sueldo_info = base_desde_liquido(ficha.sueldo_liquido, ficha.afp, ficha.salud)
+
+        trabajador = Trabajador.objects.filter(rut=ficha.rut, empresa_id=empresa_id).first()
+        if not trabajador:
+            trabajador = Trabajador.objects.create(
+                empresa_id=empresa_id,
+                rut=ficha.rut,
+                nombres=ficha.nombres,
+                apellido_paterno=ficha.apellidos.split(' ')[0] if ficha.apellidos else 'TOCAL',
+                apellido_materno=' '.join(ficha.apellidos.split(' ')[1:]) if ' ' in ficha.apellidos else '',
+                activo=True,
+            )
+
+        f_venc = None
+        if ficha.modalidad == 'plazo' and ficha.duracion_dias:
+            f_venc = ficha.fecha_ingreso + timedelta(days=ficha.duracion_dias - 1)
+
+        tipo_con = 'plazo_fijo' if ficha.modalidad == 'plazo' else 'por_obra'
+
+        contrato = ContratoTrabajo.objects.create(
+            empresa_id=empresa_id,
+            trabajador=trabajador,
+            obra=ficha.obra,
+            cargo_nombre=ficha.cargo,
+            obra_nombre=ficha.obra.nombre if ficha.obra else '',
+            tipo_contrato=tipo_con,
+            tipo_contrato_original=tipo_con,
+            fecha_ingreso=ficha.fecha_ingreso,
+            fecha_vencimiento=f_venc,
+            sueldo_base_clp=sueldo_info['base'],
+            gratificacion_mensual_clp=sueldo_info['gratificacion'],
+            sueldo_liquido_pactado_clp=ficha.sueldo_liquido,
+            afp=ficha.afp,
+            salud=ficha.salud,
+            estado_civil=ficha.estado_civil,
+            nacionalidad=ficha.nacionalidad,
+            fecha_nacimiento=ficha.fecha_nacimiento,
+            correo_electronico_dt=ficha.correo,
+            domicilio=ficha.domicilio,
+            codigo_hito_obra=ficha.hito or 'T.OBRA',
+            banco=ficha.banco,
+            tipo_cuenta=ficha.tipo_cuenta,
+            numero_cuenta=ficha.numero_cuenta,
+            talla_calzado=ficha.talla_calzado,
+            talla_camisa_geologo=ficha.talla_geologo,
+            talla_pantalon=ficha.talla_pantalon,
+            estado='vigente',
+            escriturado_en_plazo=True,
+            creado_por=request.user,
+        )
+
+        ficha.trabajador = trabajador
+        ficha.contrato_generado = contrato
+        ficha.estado = 'aceptada'
+        ficha.save(update_fields=['trabajador', 'contrato_generado', 'estado', 'actualizada_en'])
+
+        return JsonResponse({
+            'ok': True,
+            'estado': ficha.estado,
+            'contrato_id': str(contrato.pk),
+            'contrato_generado_id': str(contrato.pk),
+            'trabajador_id': str(trabajador.pk),
+        })
+
+    else:
+        for fld in ('nombres', 'apellidos', 'cargo', 'afp', 'salud', 'telefono', 'correo', 'domicilio', 'banco', 'tipo_cuenta', 'numero_cuenta', 'hito', 'duracion_dias', 'sueldo_liquido', 'observacion'):
+            if fld in data:
+                setattr(ficha, fld, data[fld])
+        if data.get('reenviar'):
+            ficha.estado = 'enviada'
+        ficha.save()
+        return JsonResponse({'ok': True, 'estado': ficha.estado})
+
+
+@require_http_methods(['GET'])
+def registro_personal_view(request, empresa_id):
+    """Listado consolidado de personal de obra con exportacion CSV."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+
+    contratos = ContratoTrabajo.objects.filter(empresa_id=empresa_id).select_related('trabajador', 'obra', 'cargo').order_by('-fecha_ingreso')
+    obra_id = request.GET.get('obra_id')
+    if obra_id:
+        contratos = contratos.filter(obra_id=obra_id)
+
+    if request.GET.get('export') == 'csv':
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="registro_personal_tocal.csv"'
+        writer = csv.writer(response)
+        writer.writerow([
+            'RUT', 'Nombre Completo', 'Obra', 'Cargo', 'Modalidad',
+            'Sueldo Liquido', 'Sueldo Base', 'Gratificacion',
+            'Fecha Ingreso', 'Vencimiento / Hito', 'Estado Contrato',
+            'AFP', 'Salud'
+        ])
+        for c in contratos:
+            writer.writerow([
+                c.trabajador.rut if c.trabajador else '',
+                f"{c.trabajador.nombres} {c.trabajador.apellido_paterno}".strip() if c.trabajador else '',
+                c.obra_nombre or (c.obra.nombre if c.obra else ''),
+                c.cargo_nombre,
+                c.tipo_contrato,
+                c.sueldo_liquido_pactado_clp,
+                c.sueldo_base_clp,
+                c.gratificacion_mensual_clp,
+                c.fecha_ingreso.isoformat(),
+                c.fecha_vencimiento.isoformat() if c.fecha_vencimiento else c.codigo_hito_obra,
+                c.estado,
+                c.afp,
+                c.salud,
+            ])
+        return response
+
+    data_list = []
+    for c in contratos:
+        data_list.append({
+            'id': str(c.pk),
+            'trabajador_id': str(c.trabajador_id),
+            'rut': c.trabajador.rut if c.trabajador else '',
+            'nombre_completo': f"{c.trabajador.nombres} {c.trabajador.apellido_paterno}".strip() if c.trabajador else '',
+            'obra_id': str(c.obra_id) if c.obra_id else None,
+            'obra_nombre': c.obra_nombre or (c.obra.nombre if c.obra else ''),
+            'cargo': c.cargo_nombre,
+            'tipo_contrato': c.tipo_contrato,
+            'sueldo_liquido': c.sueldo_liquido_pactado_clp,
+            'sueldo_base': c.sueldo_base_clp,
+            'gratificacion': c.gratificacion_mensual_clp,
+            'fecha_ingreso': c.fecha_ingreso.isoformat(),
+            'fecha_vencimiento': c.fecha_vencimiento.isoformat() if c.fecha_vencimiento else None,
+            'codigo_hito_obra': c.codigo_hito_obra,
+            'estado': c.estado,
+            'afp': c.afp,
+            'salud': c.salud,
+            'alerta_indefinido': c.alerta_indefinido,
+        })
+    return JsonResponse({'personal': data_list, 'results': data_list, 'total': len(data_list)})
+
+
+@require_http_methods(['POST'])
+def finiquito_rndpa_view(request, empresa_id, finiquito_id):
+    """Registra la consulta en el Registro Nacional de Deudores de Alimentos (RF-42)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    finiquito = FiniquitoTrabajador.objects.filter(pk=finiquito_id, empresa_id=empresa_id).first()
+    if not finiquito:
+        return _response_error('Finiquito no encontrado.', 404)
+
+    finiquito.consulta_registro_deudores_alimentos = True
+    finiquito.fecha_consulta_deudores = timezone.now()
+    finiquito.consulta_deudores_por = request.user
+    finiquito.save(update_fields=['consulta_registro_deudores_alimentos', 'fecha_consulta_deudores', 'consulta_deudores_por'])
+    return JsonResponse({
+        'ok': True,
+        'consulta_rndpa': True,
+        'consulta_registro_deudores_alimentos': True,
+        'fecha': finiquito.fecha_consulta_deudores.isoformat()
+    })
+
+
+@require_http_methods(['POST'])
+def finiquito_pago_view(request, empresa_id, finiquito_id):
+    """Registra el pago de finiquito exigiendo cumplimiento previo de RNDPA (RF-42)."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    finiquito = FiniquitoTrabajador.objects.filter(pk=finiquito_id, empresa_id=empresa_id).first()
+    if not finiquito:
+        return _response_error('Finiquito no encontrado.', 404)
+
+    if not finiquito.consulta_registro_deudores_alimentos:
+        return _response_error(
+            'No se puede registrar el pago sin antes consultar el Registro Nacional de Deudores de Pensiones de Alimentos (RNDPA - RF-42).',
+            400
+        )
+
+    data = _payload(request)
+    comprobante_url = str(data.get('comprobante_pago_url') or data.get('comprobante_url') or '').strip()
+    f_pago = parse_date_safe(data.get('fecha_pago')) or timezone.localdate()
+
+    finiquito.comprobante_pago_url = comprobante_url
+    finiquito.fecha_pago_disposicion = f_pago
+    finiquito.estado = 'pagado'
+    finiquito.save(update_fields=['comprobante_pago_url', 'fecha_pago_disposicion', 'estado'])
+    return JsonResponse({'ok': True, 'estado': finiquito.estado, 'fecha_pago': f_pago.isoformat()})
+
+
+@require_http_methods(['POST'])
+def render_plantilla_view(request, empresa_id):
+    """Renderiza una plantilla oficial de TOCAL con sus variables interpoladas."""
+    if _unauthenticated(request):
+        return _response_error('Autenticacion requerida.', 401)
+    data = _payload(request)
+    tipo = str(data.get('tipo_documento') or data.get('plantilla') or 'contrato_plazo').strip()
+    contexto = data.get('contexto') or data.get('variables') or {}
+
+    contrato_id = data.get('contrato_id')
+    if contrato_id:
+        c = ContratoTrabajo.objects.filter(pk=contrato_id, empresa_id=empresa_id).select_related('trabajador', 'obra').first()
+        if c:
+            contexto.setdefault('nombre', f"{c.trabajador.nombres} {c.trabajador.apellido_paterno}".strip() if c.trabajador else '')
+            contexto.setdefault('rut', c.trabajador.rut if c.trabajador else '')
+            contexto.setdefault('ciudad', getattr(c.obra, 'ciudad', '') or getattr(c.obra, 'direccion', '') or 'Temuco')
+            contexto.setdefault('cargo', c.cargo_nombre)
+            contexto.setdefault('obra', c.obra_nombre or (c.obra.nombre if c.obra else ''))
+            contexto.setdefault('direccion_obra', c.obra.direccion if c.obra else '')
+            contexto.setdefault('sueldo_base', c.sueldo_base_clp)
+            contexto.setdefault('fecha_ingreso', c.fecha_ingreso)
+            contexto.setdefault('fecha_termino', c.fecha_vencimiento)
+            contexto.setdefault('afp', c.afp)
+            contexto.setdefault('salud', c.salud)
+            contexto.setdefault('estado_civil', c.estado_civil)
+            contexto.setdefault('domicilio', c.domicilio)
+            contexto.setdefault('correo', c.correo_electronico_dt)
+            contexto.setdefault('hito', c.codigo_hito_obra)
+
+    texto_renderizado = render_documento(tipo, contexto)
+    return JsonResponse({'ok': True, 'tipo_documento': tipo, 'cuerpo': texto_renderizado, 'texto_renderizado': texto_renderizado})
+
 
 
 
